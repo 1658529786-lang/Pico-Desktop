@@ -35,7 +35,7 @@ export function PicoHud(){
         <Btn small ghost icon={X} aria-label="关闭悬浮面板" onClick={()=>win('close')}/>
       </header>
       {!state?<div className="hud-wait">{error||<Spinner/>}</div>:!online?
-        <Empty icon={Activity} title={state.config.agentHud?'等待会话服务连接':'尚未连接 Pico HUD'} desc={state.config.agentHud?'可在工作台检查插件授权与连接状态。':'在偏好设置中启用后即可查看会话。'} compact>
+        <Empty icon={Activity} title={state.config.agentHud?(a.connecting?'正在连接 Pico HUD':'暂未连接 Pico HUD'):'尚未启用 Pico HUD'} desc={state.config.agentHud?(a.message||'可在工作台检查插件授权与连接状态。'):'在偏好设置中启用后即可查看会话。'} compact>
           <Btn small onClick={()=>win('show',state.config.agentHud?'sessions':'config')}>{state.config.agentHud?'查看连接':'连接设置'}<ArrowUpRight size={13}/></Btn>
         </Empty>:<>
         <div className="hud-metrics">

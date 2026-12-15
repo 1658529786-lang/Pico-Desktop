@@ -79,7 +79,7 @@ export function Agents({route}){
   },[route.hudSession]);
   const launch=async()=>{const msg=await act('agent.open');if(msg)notify(msg);};
   const reconnect=async()=>{if(await act('agent.reconnect'))notify('已连接 Pico HUD');};
-  const status=a.connecting?'正在连接 Pico HUD':a.reason==='permission'?'需要开启 HUD 工具服务':a.reason==='missing'?'找不到会话程序':'暂未连接 Pico HUD';
+  const status=a.connecting?'正在连接 Pico HUD':a.reason==='permission'?'请检查 HUD 工具权限':a.reason==='missing'?'找不到会话程序':'暂未连接 Pico HUD';
   return <Page title="Pico HUD" extra={<><Btn icon={PanelTop} onClick={()=>win('hud')}>打开悬浮面板</Btn>
     <Btn icon={MessagesSquare} primary disabled={!a.online} onClick={()=>open('relay')}>会话交接</Btn></>}>
     {a.online?<><Card className="agent-top">

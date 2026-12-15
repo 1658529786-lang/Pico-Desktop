@@ -7,7 +7,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {brotliCompress,constants as z} from 'node:zlib';
 import {promisify} from 'node:util';
 import {build} from 'esbuild';
-import {cache,desktop,run,extract,z7,image,hash} from './paths.mjs';
+import {cache,desktop,run,extract,z7,image} from './paths.mjs';
 import {shaFile} from '../main/release.mjs';
 import {blockSize,safeEntry,groupNames,groupOf,digest,parseGroup,addLocations,decodeBlock} from '../main/file-pack.mjs';
 
@@ -95,7 +95,19 @@ async function writeGroup(name,rows,prefix) {
 export async function makeGroup(name,items,dir=store){
   const rows=items.filter(e=>groupOf(e.path)===name);
   const hashKey=createHash('sha256').update('v1-br5:'+blockSize);
-  for(const row of rows)hashKey.update(row.path+'\0'+row.size+'\0'+hash(row.file)+'\n');
+  // Hash independent files concurrently but fold them in deterministic path
+  // order. Keep memory bounded even when several large vendor images coincide.
+  const hashes=new Array(rows.length);let next=0,complete=0;
+  async function worker(){
+    while(next<rows.length){
+      const i=next++,row=rows[i];
+      hashes[i]=row.size>blockSize?await shaFile(row.file):
+        createHash('sha256').update(await fs.promises.readFile(row.file)).digest('hex');
+      if(++complete%10000===0)console.log(name,'已校验',complete,'/',rows.length);
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(8,rows.length)},worker));
+  for(const [i,row] of rows.entries())hashKey.update(row.path+'\0'+row.size+'\0'+hashes[i]+'\n');
   const key=hashKey.digest('hex');
   const pointer=join(dir,name+'-'+key+'.json');
   if(exists(pointer)){

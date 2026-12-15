@@ -55,7 +55,8 @@ export function snapshotView(s) {
 }
 
 // Only pass specific guidance into the renderer, never the raw MCP response.
-const toolHint='请从系统托盘打开设置，在「智能体插件」里开启「HUD 工具服务」，再点「重新连接」。';
+const toolPath='请从系统托盘打开「设置 → 智能体插件 → 智能体工具」，检查「允许智能体调整 HUD」。';
+const toolHint=toolPath+'开启后再点「重新连接」。';
 const help={
   missing:'找不到会话程序。请在「连接设置」中清空失效的程序路径，或选择可用的程序。',
   offline:'未连接到本机会话服务。点「重新连接」，Pico 会检查并尝试启动服务。',
@@ -64,7 +65,7 @@ const help={
   stopped:'服务已运行，但没有响应。'+toolHint,
   timeout:'连接超时。请检查托盘里的会话服务是否正在运行，再重试。',
   launch:'无法启动会话服务。请在「连接设置」检查程序位置和运行权限，再重试。',
-  failed:'无法读取会话。请检查程序路径和托盘里的 HUD 工具服务，再点「重新连接」。'
+  failed:'无法读取会话。请检查程序路径和连接设置后重试。'
 };
 export function hudIssue(error) {
   const text=String(error?.message??error??'');
@@ -104,7 +105,8 @@ export async function connectHudService({snapshot,hostAge,launch,progress,curren
   }
   while(current()&&now()-start<60000){
     const elapsed=Math.max(0,Math.floor((now()-start)/1000));
-    progress((started?'正在启动会话服务':'正在等待会话服务就绪')+(elapsed?' · 已等待 '+elapsed+' 秒':'…'));
+    const label=(started?'正在启动会话服务':'正在等待会话服务就绪')+(elapsed?' · 已等待 '+elapsed+' 秒':'…');
+    progress(elapsed>=5&&state.reason==='offline'?label+'。'+toolPath:label);
     await wait(elapsed<3?750:1800);
     if(!current())return state;
     state=await snapshot();
