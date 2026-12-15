@@ -37,7 +37,7 @@ $b=[Convert]::FromBase64String([Console]::In.ReadToEnd())
 $d=[Security.Cryptography.ProtectedData]::${action}($b,[Text.Encoding]::UTF8.GetBytes('Pico v1'),[Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::Out.Write([Convert]::ToBase64String($d))`;
   return new Promise((accept,reject)=>{
-    const child = execFile(powershell,['-NoLogo','-NonInteractive','-NoProfile','-Command',script],{windowsHide:true,timeout:15000},
+    const child = execFile(powershell,['-NoLogo','-NonInteractive','-NoProfile','-Command',script],{windowsHide:true,timeout:15000,maxBuffer:16*1024**2},
       (err,out)=> err || !out.trim() ? reject(new Error('Windows 无法保护或读取个人配置。请使用保存设置时的 Windows 账户。')) : accept(Buffer.from(out.trim(),'base64')));
     child.stdin.on('error',()=>{});
     child.stdin.end(bytes.toString('base64'));

@@ -5,8 +5,14 @@ if (process.send) {
   function stop() {
     if (sent) return;
     sent = true;
-    if (process.listenerCount('SIGTERM')) process.emit('SIGTERM');
-    else process.once('beforeExit', () => {});
+    // A stop may arrive while the ESM service is still being imported.
+    // Let the service close its listener and finish any outstanding request.
+    let attempts = 0;
+    function requestShutdown() {
+      if (process.listenerCount('SIGTERM')) process.emit('SIGTERM');
+      else if (++attempts < 100) setTimeout(requestShutdown, 100).unref();
+    }
+    requestShutdown();
     process.channel?.unref();
   }
   process.on('message', value => { if (value === 'stop') stop(); });

@@ -7,12 +7,14 @@ import {spawn} from 'node:child_process';
 import {defaults,isId,spec,iosPort} from '../shared/schema.mjs';
 import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,normalize,scrub,provision,validateProject,inside,publicConfig,executionEnv,runtimePaths} from './config.mjs';
 import {devices,ProcessMonitor,detect,mask,listening,hudHostAge} from './system.mjs';
-import {ProjectReader} from './tasks.mjs';
+import {ProjectReader,prioritize} from './tasks.mjs';
+import {TaskShelf,working} from './task-shelf.mjs';
 import {Jobs,services} from './jobs.mjs';
 import {AgentHud,connectHudService,hudIssue} from './agents.mjs';
 import {Hardware,validateWda} from './hardware.mjs';
 import {readiness,readLocks} from './readiness.mjs';
 import {Updates} from './updates.mjs';
+import {updateConflict,updateWork,prepareForUpdate} from './update-preparation.mjs';
 import {installUponExit} from './install-update.mjs';
 import {releasePage} from './release.mjs';
 import {personal} from './config.mjs';
@@ -167,6 +169,7 @@ export class Studio {
     this.data=emptyData();
     this.repoViews.clear();this.repoNames=new Set(knownProjects);this.attachments.clear();this.hudPending=null;
     this.reader=new ProjectReader(c);
+    this.shelf=await new TaskShelf(this.home,c).load();
     let meta;
     try{meta=JSON.parse(await readFile(join(c.workspace,'.pico-manifest.json'),'utf8'));}catch{}
     this.projectStatus={enabled:c.mode==='bundled'&&c.enabled.includes('gitlab')&&!!c.values.GITLAB_PAT,
@@ -177,6 +180,7 @@ export class Studio {
     if(!same)this.jobs=new Jobs({rt:this.rt,config:c,change:done=>{
       this.notify();
       if(done)setTimeout(async()=>{
+        if(this.installing||this.moving)return;
         if(['checkAndroid','checkIos','wda','tunnel','image'].includes(done.type)){
           await this.readDevices(true).catch(()=>{});this.notify();
         }
@@ -198,7 +202,7 @@ export class Studio {
     const loop=(ms,fn)=>{
       const tick=async()=>{
         if(g!==this.generation)return;
-        try{if(!this.installing){await this.checkStorage();if(g===this.generation)await fn();}}catch(e){if(g===this.generation)this.data.monitorError=scrub(e.message,c);}
+        try{if(!this.installing){await this.checkStorage();if(g===this.generation&&!this.installing)await fn();}}catch(e){if(g===this.generation)this.data.monitorError=scrub(e.message,c);}
         if(g===this.generation){this.notify();const timer=setTimeout(()=>{this.timers=this.timers.filter(t=>t!==timer);void tick();},ms);this.timers.push(timer);}
       };
       void tick();
@@ -289,7 +293,7 @@ export class Studio {
         ))this.sniffed.add(task.id);
         this.alertSeen.set(task.id,signature);
       }
-      if(intake){void this.syncTeam();this.rescan();}
+      if(intake&&!this.installing){void this.syncTeam();this.rescan();}
       this.firstScan=false;
       Object.assign(this.data,result,{checkedAt:Date.now(),scanning:false,projectError:''});
       this.notify();
@@ -300,10 +304,11 @@ export class Studio {
   }
   rescan(force=true){
     clearTimeout(this.plug);
+    if(this.installing)return;
     this.plug=setTimeout(()=>{this.checkStorage().then(()=>this.readDevices(force)).then(()=>this.notify()).catch(()=>{});},450);
   }
   async readDevices(force=false) {
-    if(!this.hardware)return;
+    if(!this.hardware||this.installing)return;
     if(this.devicesPending){
       if(!force)return this.devicesPending;
       await this.devicesPending;
@@ -381,15 +386,19 @@ export class Studio {
   }
   snapshot() {
     const data=this.data;
-    const jobs=this.jobs?.list()||[];
-    const tasks=data.tasks.map(t=>{
+    const allJobs=this.jobs?.list()||[];
+    const split=this.shelf?.split([...(this.shelf.drafts||[]),...data.tasks],allJobs)||{tasks:data.tasks,trash:[]};
+    const removed=new Set(split.trash.map(t=>t.id));
+    const jobs=allJobs.filter(j=>!removed.has(j.taskId));
+    const tasks=split.tasks.map(t=>{
       const job=jobs.find(j=>j.type==='codexTest'&&j.taskId===t.id);
       const row={...t,deviceCheck:readiness(t.needs,data.devices,this.env,this.pub,data.deviceTime,t.id)};
       if(job&&!job.finished)return {...row,step:job.step,status:'running',at:Math.max(t.at,job.started)};
+      if(job?.state==='paused'&&job.finished>=t.at&&!working(t))return {...row,status:'paused',step:job.step,at:job.finished};
       if(job&&['blocked','error','stopped'].includes(job.state)&&['idle','partial','review'].includes(t.status)&&job.finished>=t.at)
         return {...row,status:job.state,step:job.step};
       return row;
-    });
+    }).sort(prioritize);
     if(this.sniffed?.size&&data.deviceTime){
       for(const t of tasks){
         if(!this.sniffed.has(t.id))continue;
@@ -400,8 +409,8 @@ export class Studio {
     }
     const warning=tasks.find(t=>t.id===this.lastHint?.id&&t.deviceCheck.warnings.length);
     if(this.lastHint&&!warning)this.lastHint=null;
-    return {home:this.bundled,storage:{...this.storage,progress:this.moving,last:this.lastMove},config:this.pub,updates:this.updates.snapshot(),defaults:{...defaults,workspace:this.bundled},env:this.env,link:this.link,initError:this.initError,
-      migration:this.migration,modified:this.changed,projectStatus:this.projectStatus,team:this.team?.snapshot(),root:this.config?reposRoot(this.config):'',...data,tasks,advisory:this.lastHint,jobs};
+    return {home:this.bundled,storage:{...this.storage,progress:this.moving,last:this.lastMove},config:this.pub,updates:this.updateStatus(),defaults:{...defaults,workspace:this.bundled},env:this.env,link:this.link,initError:this.initError,
+      migration:this.migration,modified:this.changed,projectStatus:this.projectStatus,team:this.team?.snapshot(),root:this.config?reposRoot(this.config):'',...data,tasks,trash:split.trash,taskError:this.shelf?.error,advisory:this.lastHint,jobs};
   }
   notify() {if(this.env)this.emit(this.snapshot());}
   async confirm(title,message,detail,yes='继续') {
@@ -447,7 +456,7 @@ export class Studio {
   async moveLocation(key){
     const plan=this.takeLocation(key),source=this.storage;
     const blocked=()=>this.projectStatus?.busy||this.saving||this.checking||this.updates.busy||this.hardware?.opening||
-      this.hardware?.driver?.state==='busy'||this.repoBusy||this.updateBlocker();
+      this.hardware?.driver?.state==='busy'||this.repoBusy||this.jobs?.active.length||this.updateBlocker();
     if(!this.config||plan.existing||blocked())throw Error('请等待当前任务、服务、下载和同步结束后再迁移。');
     await this.confirm('数据位置','迁移数据并切换到新位置？',
       '当前位置\n'+source.path+'\n\n新位置\n'+plan.path+
@@ -501,24 +510,73 @@ export class Studio {
     if(!background)setTimeout(()=>{if(this.hud)this.readHud().then(()=>this.notify()).catch(()=>{});},1800);
     return '已启动会话服务，可在系统托盘管理插件和来源。';
   }
+  async manageTask(action,{id,jobId}={}) {
+    if(this.editingTask||this.saving||this.installing||this.moving)throw Error('正在处理任务或切换工作区，请稍后再试。');
+    const config=this.config,jobs=this.jobs,shelf=this.shelf;
+    const owner=jobId&&jobs.active.find(j=>j.id===jobId&&j.type==='codexTest');
+    if(jobId&&(!owner||id&&owner.taskId!==id))throw Error('当前运行状态已变化，请刷新任务。');
+    if(!owner&&!isId(id))throw Error('请选择当前工作区中的任务。');
+    const taskId=owner?.taskId||id;
+    const check=()=>{if(this.config!==config||this.shelf!==shelf||this.installing||this.saving||this.moving)throw Error('工作区或更新状态已变化，请重试。');};
+    this.editingTask=true;
+    try{
+      const state=this.snapshot();
+      if(action==='restore'){
+        if(!state.trash.some(t=>t.id===id))throw Error('未找到可恢复的任务。');
+        await shelf.recycle(id,true);return {id};
+      }
+      const row=state.tasks.find(t=>t.id===taskId);
+      if(!owner&&!row)throw Error('未找到此任务。');
+      if(!owner&&(working(row)||jobs.active.some(j=>j.taskId===taskId)))throw Error('任务仍由其他操作、执行聊天或服务控制，请先从原入口完成或暂停。');
+      if(action==='trash'){
+        await this.confirm('删除任务',owner?'暂停并删除这次提测？':'从任务中心删除这项任务？',
+          (owner?'Pico 会先暂停当前提测。':'')+'任务会移入本机回收站，可随时恢复。原始需求、附件、报告和团队资料均保留。',owner?'暂停并删除':'移入回收站');
+        check();
+      }
+      let target=taskId;
+      if(owner){
+        if(owner.finished||owner.stopping)throw Error('运行状态已变化，请重新查看任务。');
+        const result=await jobs.pause(owner.id);
+        check();
+        if(result.state!=='paused')throw Error(result.state==='finished'?'任务已经完成，请刷新任务列表。':'没有保存暂停进度，请查看本地操作。');
+        target=result.taskId;
+        if(!isId(target))throw Error('暂停记录未写入，未执行删除。');
+        await this.readTasks(true);check();
+        if(action==='pause')return {id:target};
+      }
+      if(action!=='trash')throw Error('当前任务不支持暂停。');
+      await this.readTasks(true);check();
+      const latest=this.snapshot().tasks.find(t=>t.id===target);
+      const locks=await readLocks(config.workspace);check();
+      if(!latest||working(latest)||this.data.projectError||jobs.active.some(j=>j.taskId===target)||locks.some(l=>l.taskId===target))
+        throw Error('该任务仍有活动记录或资源占用，已保留在任务中心。');
+      await shelf.recycle(target);
+      if(config.pinnedTask===target)await this.preference({pinnedTask:''});
+      return {id:target};
+    }finally{this.editingTask=false;this.notify();}
+  }
   async job(input) {
+    if(this.editingTask||this.installing)throw Error('正在处理任务或准备更新，稍后再试。');
     const c=this.config;
     if(this.applyingProject||this.projectStatus?.starter&&this.projectSync)await this.projectSync;
     if(this.config!==c||this.applyingProject)throw Error('项目正在切换，请刷新后重试。');
     let data={type:input.type,taskId:input.taskId,query:input.query,caseId:input.caseId,platform:input.platform};
     if(data.type==='codexTest'||data.type==='intake'&&input.body?.fileIds){
-      const registerOnly=data.type==='intake',b=input.body||{},id=data.taskId;
+      const draftId=input.type==='codexTest'&&this.shelf.drafts.some(t=>t.id===data.taskId)?data.taskId:null;
+      if(data.taskId&&this.snapshot().trash.some(t=>t.id===data.taskId))throw Error('请从回收站恢复任务后再继续。');
+      const draft=draftId?await this.shelf.restoreDraft(draftId):null;
+      const registerOnly=data.type==='intake',b=draft?.body||input.body||{},id=draft?null:data.taskId;
       const task=id&&this.data.tasks.find(t=>t.id===id&&id.startsWith('chat-prd-'));
       if(id&&!task)throw Error('原任务不存在，请刷新任务列表。');
-      const files=selection(this.attachments,b.fileIds);
+      const files=draft?.files||selection(this.attachments,b.fileIds);
       if(!id&&!files.length&&!b.text?.trim())throw Error('请先放入一份 PRD。');
       const environment=task?.environment||b.environment||c.environment;
       if(!['qa','stage','product'].includes(environment))throw Error('请核对测试环境。');
       const approvedProduction=environment==='product'&&!registerOnly;
       if(approvedProduction)await this.confirm('生产环境','在生产环境启动只读核对？','仅执行已授权的只读验证，不提交订单、支付或修改线上数据。','只读核对');
-      if(c!==this.config||this.saving)throw Error('工作区正在切换。');
+      if(c!==this.config||this.saving||this.installing||this.editingTask)throw Error('工作区正在切换。');
       const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
-      return this.jobs.prd({body,id,files,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+      return this.jobs.prd({body,id,draftId,shelf:this.shelf,files,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
         sync:()=>this.beforeAnalysis(),
         inspect:async taskId=>{
           this.sniffed.add(taskId);
@@ -566,33 +624,67 @@ export class Studio {
     return this.jobs.start(data);
   }
   updateBlocker(){
-    if(this.applyingProject)return '正在写入团队用例，请稍后再更新。';
-    if(this.saving||this.checking||this.team?.publishing||this.team?.busy||this.hardware?.work.size)return '正在保存设置、同步知识或准备设备，请完成后再更新。';
-    if(this.jobs?.active.length)return '请先结束本地操作或停止 Pico 启动的服务。';
-    if(this.data.tasks.some(t=>['running','starting'].includes(t.status))||this.data.devices.some(d=>d.busy))return '还有测试正在运行或设备被占用，请空闲后更新。';
-    return '';
+    if(this.applyingProject||this.projectStatus?.busy)return '正在同步团队用例，请稍后再更新。';
+    if(this.editingTask||this.moving||this.repoBusy||this.saving||this.checking||this.team?.publishing||this.team?.busy||
+      this.hardware?.work.size||this.hardware?.opening||this.hardware?.driver?.state==='busy')
+      return '正在处理任务、保存设置、同步资料或准备设备，请完成后再更新。';
+    const active=this.jobs?.active||[];
+    if(this.shelf?.error&&active.some(j=>j.type==='codexTest'&&!j.taskId))return this.shelf.error;
+    return updateConflict({...this.data,active,managed:this.preparedIds||updateWork(active).managed});
+  }
+  updateStatus(){
+    const status=this.updates.snapshot();
+    if(status.state!=='ready')return status;
+    const {tasks,services}=updateWork(this.jobs?.active);
+    return {...status,pauseCount:tasks.length,stopCount:services.length,preparing:this.updateStep||'',prepareError:this.prepareError||''};
   }
   async applyUpdate(){
-    if(this.updateBlocker())throw Error(this.updateBlocker());
-    const next=this.updates.snapshot().available;
-    if(!next||this.updates.snapshot().state!=='ready')throw Error('请先完成下载与校验。');
-    await this.confirm('软件更新','重启并安装 Pico '+next+'？',
-      '请先保存工作并关闭使用随包组件的服务、设备隧道及 MCP。Pico 将退出并重新打开。个人设置、工作区与任务记录保留。','重启更新');
-    if(this.installing||this.updates.snapshot().available!==next)throw Error('更新状态已变化。');
-    this.installing=true;
-    try{
+    const next=this.updateStatus(),config=this.config,jobs=this.jobs;
+    if(!next.available||next.state!=='ready'||next.busy)throw Error('请先完成下载与校验。');
+    if(next.blocker)throw Error(next.blocker);
+    const initial=jobs.active;
+    const actions=[next.pauseCount&&'暂停 '+next.pauseCount+' 个提测',next.stopCount&&'关闭 '+next.stopCount+' 个本地服务'].filter(Boolean);
+    await this.confirm('软件更新','重启并安装 Pico '+next.available+'？',
+      (actions.length?'Pico 会'+actions.join('、')+'。已领取的派单会先结束。':'')+
+      '更新将断开本机 HUD 连接，重启后可在任务中心继续已暂停的提测。设置、附件和报告会保留。','重启更新');
+    if(this.installing||this.config!==config||this.jobs!==jobs||jobs.active.some(j=>!initial.includes(j))||
+      this.updates.snapshot().available!==next.available)throw Error('更新或任务状态已变化，请重新确认。');
+    this.installing=true;jobs.draining=true;
+    clearTimeout(this.plug);this.prepareError='';
+    const progress=step=>{this.updateStep=step;this.notify();};
+    const check=async(managed,final)=>{
+      await Promise.allSettled([this.refreshing,this.tasksPending,this.devicesPending,this.hudPending]);
       await this.readTasks(true);
-      if((await readLocks(this.config.workspace)).length||existsSync(join(this.config.workspace,'outputs/runs/ios.lock')))throw Error('项目仍有设备占用记录，请结束原测试再更新。');
-      await this.hud?.close();
-      await this.updates.install(meta=>installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath}));
+      if(this.data.projectError||this.config!==config)throw Error('无法核对当前项目记录，已取消本次更新。');
+      const locks=await readLocks(config.workspace);
+      const ios=existsSync(join(config.workspace,'outputs/runs/ios.lock'));
+      const issue=this.updateBlocker()||updateConflict({active:jobs.active,tasks:this.data.tasks,managed:final?new Set():managed,
+        locks,ios:ios&&(final||!managed.size)});
+      if(issue)throw Error(issue);
+    };
+    try{
+      progress('正在复核安装文件');
+      await this.updates.install(meta=>installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath}),async()=>{
+        this.preparedIds=updateWork(jobs.active).managed;
+        progress('正在检查项目和设备占用');
+        await prepareForUpdate({jobs,check,progress,disconnect:async()=>{await this.hud?.close();}});
+      });
       this.exitToInstall();
       return true;
-    }catch(e){this.installing=false;if(this.data.agent.connecting)this.data.agent=emptyData().agent;throw e;}
+    }catch(e){
+      this.installing=false;this.updateStep='';this.preparedIds=null;jobs.draining=false;
+      this.prepareError=scrub(e.message,config);
+      if(this.data.agent.connecting)this.data.agent=emptyData().agent;
+      this.notify();this.rescan();
+      void this.readHud().catch(()=>{});
+      throw e;
+    }
   }
   async action(name,data={}) {
     if(name==='get')return this.snapshot();
     if(this.installing)throw Error('Pico 正在准备重启。');
     if(this.moving)throw Error('正在迁移数据，请稍候。');
+    if(this.editingTask&&['settings','storage.move','updates.install','job','invoke','preference'].includes(name))throw Error('请等待任务操作完成。');
     if(!['stop','result','copy','prd.remove'].includes(name))await this.checkStorage();
     if(name==='storage.choose')return this.pickLocation(data.mode);
     if(name==='storage.retry'||name==='storage.open')return this.reopenLocation(name==='storage.open'?data.key:null);
@@ -612,8 +704,11 @@ export class Studio {
     const hud=this.hud;
     if(name.startsWith('agent.')&& !c.agentHud && name!=='agent.open')throw new Error('请在设置中启用 Pico HUD。');
     switch(name) {
+      case 'task.pause':return this.manageTask('pause',data);
+      case 'task.trash':return this.manageTask('trash',data);
+      case 'task.restore':return this.manageTask('restore',data);
       case 'prd.chats':{
-        const rows=await projectChats(c,this.data.tasks,data);
+        const rows=await projectChats(c,this.snapshot().tasks,data);
         if(c!==this.config)throw Error('项目已切换。');
         return rows.map(row=>row.state==='running'&&!this.jobs.active.some(j=>j.threadId===row.threadId)?{...row,state:'stale'}:row);
       }
@@ -624,7 +719,7 @@ export class Studio {
       }
       case 'prd.remove':this.attachments.delete(data.id);return true;
       case 'updates.configure':return this.updates.configure(data);
-      case 'updates.check':return this.updates.check();
+      case 'updates.check':this.prepareError='';return this.updates.check();
       case 'updates.pause':return this.updates.pause();
       case 'updates.install':return this.applyUpdate();
       case 'preference':return this.preference(data);
@@ -633,7 +728,11 @@ export class Studio {
         if(!this.refreshing)this.refreshing=Promise.allSettled([this.readTasks(true),this.readProcesses(),this.readDevices(true),this.readHud()])
           .finally(()=>{this.refreshing=null;this.notify();});
         await this.refreshing;return true;
-      case 'detail':return {...this.reader.detail(data.id),background:await readRun(c,data.id)};
+      case 'detail':{
+        const draft=this.shelf.drafts.find(t=>t.id===data.id);
+        if(draft)return {task:draft,criteria:[],dispatches:[],history:[],runs:[],gaps:[],background:{state:'paused',at:draft.at,summary:'本次提测在登记前暂停。已保存原文和附件副本，继续时重新读取并登记。'}};
+        return {...this.reader.detail(data.id),background:await readRun(c,data.id)};
+      }
       case 'project.sync':return this.pullProject(true);
       case 'catalog':return this.reader.catalog();
       case 'job':return this.job(data);

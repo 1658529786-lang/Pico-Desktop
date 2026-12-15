@@ -97,16 +97,18 @@ export function testPrompt({id,plan,config,rt,home,reference,deviceSummary}){
   ].filter(Boolean).join('\n');
 }
 export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnly=false,progress,signal,
-  inspect=async()=>'',sync=async()=>{},codex=invokeCodex,login=ensureLogin,project=projectCommand,prepare=prepareMaterials}){
+  checkpoint=()=>signal.throwIfAborted(),inspect=async()=>'',sync=async()=>{},codex=invokeCodex,login=ensureLogin,project=projectCommand,prepare=prepareMaterials}){
   const cwd=await validateProject(config.workspace);
-  const options={cwd,rt,home,bin,config,env:bin?codexEnvironment(rt,config,bin):{},signal,progress};
+  const options={cwd,rt,home,bin,config,env:bin?codexEnvironment(rt,config,bin):{},signal,progress,checkpoint};
   const call=(args,payload)=>project(options,args,payload);
   let logged=false;
   const ready=async()=>{
+    checkpoint();
     if(logged)return;
     progress({step:'检查 Codex 登录',phase:'login'});
     await login(options);signal.throwIfAborted();logged=true;
   };
+  const resuming=!!id;
   let reference='',plan,deviceSummary='',turn='',registered=false;
   const finish=async(state,step,summary,extra={})=>{
     const output=scrub(summary,config).slice(0,24000);
@@ -115,7 +117,7 @@ export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnl
       const receipt={version:1,taskId:id,state,summary:output,reference,at:Date.now()};
       await atomic(join(folder,key),JSON.stringify(receipt,null,2));
     }
-    return {state,step,output,...extra};
+    return {state,step,output,...(registered?{taskId:id}:{}),...extra};
   };
   try{
     if(id){
@@ -131,6 +133,7 @@ export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnl
     }else{
       progress({phase:'prepare',step:'读取需求材料'});
       const m=await prepare({rt,workspace:cwd,files,body,signal});
+      checkpoint();
       reference=m.reference;
       if(m.warnings.length)throw new NeedsInput(m.warnings.join('。')+'。为避免漏测，请补充截图或另存为可读取的文档。','material');
       const scope={...(body.subject?.trim()?{subject:body.subject.trim()}:{}),...(body.environment?{environment:body.environment}:{})};
@@ -162,6 +165,7 @@ export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnl
       if(!m.workbook)declaredScope(text,scope);
       if(!origin.title&&!m.workbook)origin.title=titleFrom(text,config);
       const register=async()=>{
+        checkpoint();
         progress({phase:'register',step:'登记提测任务',note:''});
         return call(['chat-prd','--json','-'],{...origin,...(m.workbook||{text})});
       };
@@ -178,7 +182,7 @@ export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnl
     }
     registered=true;
     progress({taskId:id,phase:'devices',step:'检查在线设备',note:plan.title?.slice(0,140)||''});
-    signal.throwIfAborted();
+    checkpoint();
     let timer;
     try{
       deviceSummary=await Promise.race([Promise.resolve().then(()=>inspect(id)),
@@ -192,12 +196,15 @@ export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnl
     if(plan.scope?.environment==='product'&&body.approvedProduction!==true)throw new NeedsInput('该任务涉及生产环境，请核对运行范围并明确授权。','scope');
     await ready();
     progress({phase:'sync',step:'核对项目与团队知识',note:deviceSummary});
-    await sync();signal.throwIfAborted();
+    await sync();checkpoint();
     progress({phase:'test',step:'Codex 后台执行',note:intakeStatus(plan)});
     turn=await runProjectChats({id,options,plan,codex,call,terminal:terminalCommand(rt,home,config.workspace),
-      prompt:testPrompt({id,plan,config,rt,home,reference,deviceSummary})});
+      prompt:testPrompt({id,plan,config,rt,home,reference,deviceSummary})+
+        (resuming?'\n这是原任务的续跑。先核对原任务记录、会话、派单回执和未完成步骤。避免重复建单、重复提交或重复执行已有结论的派单。':'')});
+    checkpoint();
     progress({phase:'review',step:'核对回执与报告',note:''});
     const result=await call(['chat-prd','--resume',id]);
+    checkpoint();
     if(result?.taskId!==id||!result.registered)throw Error('无法核对原任务回执。');
     if(result.picoStarter===1){
       const note='本地通用项目 · Codex 执行记录，待复核\n\n'+turn;
@@ -215,6 +222,11 @@ export async function runPrd({config,rt,home,bin,files=[],body={},id,registerOnl
     if(!report?.written&&status.state==='finished')return finish('blocked','待生成报告',summary,{reason:'retry'});
     return finish(status.state,status.step,summary,{reason:status.state==='blocked'?'retry':''});
   }catch(e){
+    if(signal.aborted&&signal.reason?.name==='PicoPause'){
+      const prior=registered?await readRun(config,id):null;
+      const note=registered?'已暂停，任务编号、材料和已提交的回执均保留。继续时先核对原任务。':'已暂停，继续时将重新读取本次材料。';
+      return finish('paused','已暂停',note+(prior?.summary&&prior.state!=='paused'?'\n\n上次记录\n'+prior.summary:''),{reason:'paused'});
+    }
     if(signal.aborted)return finish('stopped','已停止','本次后台运行已停止。已登记的任务和现有回执保留。',{reason:'retry'});
     const human=e instanceof NeedsInput;
     const note=scrub(e.message||'请检查当前项目与运行环境。',config).slice(0,720);

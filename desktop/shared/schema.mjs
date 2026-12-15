@@ -108,7 +108,7 @@ export const defaults = {
   refresh:5, port:18765, appearance:'dark', motion:true, pinnedTask:'', compact:'normal',
 };
 export const statusLabels = { running:'进行中', queued:'排队中', waiting:'等待资源', starting:'启动中', idle:'待执行',
-  blocked:'需处理', passed:'已通过', failed:'未通过', error:'异常', review:'待复核', finished:'已结束', stopped:'已停止',
+  blocked:'需处理', passed:'已通过', failed:'未通过', error:'异常', review:'待复核', finished:'已结束', stopped:'已停止', paused:'已暂停',
   stale:'待确认', partial:'部分完成', untracked:'待登记', info:'已记录' };
 export const isId = v => typeof v === 'string' && /^[A-Za-z0-9_][\w.-]{0,127}$/.test(v) &&
   !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(v) && !v.endsWith('.');

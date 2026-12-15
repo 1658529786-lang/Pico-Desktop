@@ -35,7 +35,7 @@ export const active=j=>['running','starting','queued','waiting'].includes(j?.sta
 export const activeTask=s=>s.tasks.find(x=>x.id===s.config?.pinnedTask)||s.tasks.find(t=>t.status==='running')||s.tasks[0];
 export const labelStatus=s=>statusLabels[s]||({idle:'空闲',waitingForApproval:'等待授权',busy:'工作中',active:'活跃',done:'已完成',thinking:'思考中'})[s]||s||'未知';
 export const tone=s=>({running:'mint',starting:'blue',passed:'mint',finished:'mint',online:'mint',queued:'blue',blocked:'amber',
-  waiting:'amber',waitingForApproval:'amber',failed:'coral',error:'coral',stale:'amber',review:'violet',partial:'blue',active:'mint',busy:'mint'})[s]||'dim';
+  paused:'amber',waiting:'amber',waitingForApproval:'amber',failed:'coral',error:'coral',stale:'amber',review:'violet',partial:'blue',active:'mint',busy:'mint'})[s]||'dim';
 export function Dot({kind='mint',pulse=false}){return <span className={cn('dot',kind,pulse&&'pulse')}/>;}
 export function Status({value,label,plain=false}){
   return <span className={cn('status',tone(value),plain&&'plain')}><Dot kind={tone(value)} pulse={value==='running'}/>{label||labelStatus(value)}</span>;

@@ -188,7 +188,7 @@ function localData(block,{locals,required,cache}){
     return data;
   }finally{fs.closeSync(fd);}
 }
-export function materialize(plan,stage,onProgress=()=>{}){
+export function materialize(plan,stage,onProgress=()=>{},avoidLink=()=>false){
   const {app,files,dirs,indexes}=plan;
   if(resolve(stage)===resolve(app)||dirname(resolve(stage))!==dirname(resolve(app))||fs.readdirSync(folder(stage)).length)badPath();
   fs.mkdirSync(join(stage,indexDir));
@@ -198,7 +198,7 @@ export function materialize(plan,stage,onProgress=()=>{}){
   for(const file of files){
     const dest=join(stage,file.path),src=join(app,file.path);
     if(++created%512===0)onProgress(created,files.length);
-    if(file.same){
+    if(file.same&&!avoidLink(file.path)){
       const st=missing(src);
       if(!st?.isFile()||st.size!==file.size)badPath();
       try{fs.linkSync(src,dest);linked++;continue;}

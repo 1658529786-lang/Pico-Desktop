@@ -7,7 +7,7 @@ import {desktop} from './paths.mjs';
 
 const scripts=['apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
   'file-pack.mjs','frontend.mjs','installer.nsi','office-runtime.mjs','package.mjs','paths.mjs',
-  'PicoPatch.cs','PicoUpdate.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
+  'PicoPatch.cs','PicoUpdate.cs','PicoLocks.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
   'signing.mjs','source-snapshot.mjs','start.mjs','unpack.mjs'];
 const runtime=['frontend/package.json','frontend/package-lock.json','package.json','package-lock.json',
   'go-ios-LICENSE.txt','office.lock.json','PicoOffice.java','requirements.lock','tools.lock.json'];

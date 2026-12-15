@@ -9,6 +9,10 @@
 .release-stamp .row{gap:6px}
 .download-range{margin-top:19px}
 .download-range>.row{margin-top:8px;font-size:12px}
+.update-plan{gap:12px;padding:4px 1px}
+.update-plan>svg{color:var(--sub);margin-right:4px}
+.update-plan p{margin-top:4px}
+.update-plan .link{white-space:nowrap}
 .update-options>.setting-row{padding:16px 1px}
 .update-options>.setting-row:first-child{padding-top:6px}
 .update-options>.setting-row:last-child{padding-bottom:0}

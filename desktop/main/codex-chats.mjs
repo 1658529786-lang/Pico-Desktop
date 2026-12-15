@@ -61,7 +61,7 @@ export async function projectChats(config,tasks,query={}){
             !['lead','worker'].includes(row.role)||!Number.isSafeInteger(row.at)||!Number.isSafeInteger(row.started)||
             (row.role==='worker'&&(!dispatchId(row.dispatchId)||!Number.isSafeInteger(row.attempt))))continue;
           const entry={...metadata(row),title:task.title};
-          if(!['running','finished','error','stopped'].includes(entry.state))entry.state='stale';
+          if(!['running','finished','error','stopped','paused'].includes(entry.state))entry.state='stale';
           if(query.threadId)entry.messages=Array.isArray(row.messages)?row.messages.slice(-100).filter(r=>r&&typeof r.text==='string'&&Number.isSafeInteger(r.at))
             .map(r=>({at:r.at,text:scrub(r.text.slice(0,24000),config)})):[];
           result.push(entry);
@@ -81,7 +81,7 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     await atomic(join(folder,row.threadId+'.json'),JSON.stringify(row));
   };
   const stage=async(role,prompt,key,resume)=>{
-    signal.throwIfAborted();
+    options.checkpoint?.();signal.throwIfAborted();
     const title=role==='lead'?'Codex 主会话':'执行派单 · 第 '+key.attempt+' 轮';
     const next={version:1,taskId:id,role,...key,started:Date.now(),state:'running',messages:[]};
     let row,conflict=false,pending=Promise.resolve();
@@ -107,7 +107,7 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
       if(visible.step)visible.step=title;
       progress({...visible,...(row?{chat:metadata(row)}:{})});
     };
-    progress({step:title,threadId:null,chat:null,actions:0,...(key?{note:key.dispatchId}:{})});
+    progress({role,step:title,threadId:null,chat:null,actions:0,...(key?{note:key.dispatchId}:{})});
     try{
       const text=await codex({...options,progress:bind,prompt,resume});
       signal.throwIfAborted();
@@ -119,7 +119,7 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
       }
       return {text,row};
     }catch(e){
-      if(row)row.state=signal.aborted?'stopped':'error';
+      if(row)row.state=signal.aborted?(signal.reason?.name==='PicoPause'?'paused':'stopped'):'error';
       throw e;
     }finally{
       if(row){
@@ -145,6 +145,7 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     if(!worker.row||result.taskId!==id||!out||out.chatId!==worker.row.threadId||
       result.dispatchQueue?.running?.length!==0||!out.receiptPath||!out.receiptDigest||out.stopped||out.canceled)
       throw new NeedsInput('派单 '+key.dispatchId+' 的同轮回执尚未核实。已暂停后续派单，请查看执行会话和任务详情。','dispatch');
+    options.checkpoint?.();
     lead=await stage('lead',[
       '原任务 '+id+' 的执行会话 '+worker.row.threadId+' 已结束。派单 '+key.dispatchId+'，轮次 '+key.attempt+'。',
       '请从原任务核对回执、证据及知识记录，按规则继续协调。其他已就绪的独立派单仍按约定在最后一行输出 PICO_DISPATCH 指令。无可继续项时给出总结。'

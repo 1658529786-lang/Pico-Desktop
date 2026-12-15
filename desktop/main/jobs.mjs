@@ -7,7 +7,7 @@ import {listening} from './system.mjs';
 import {isId,iosPort} from '../shared/schema.mjs';
 import {runPrd} from './qa-run.mjs';
 const guard=fileURLToPath(new URL('./stop-service.cjs',import.meta.url));
-const finalStates=new Set(['finished','failed','blocked','stopped','error']);
+const finalStates=new Set(['finished','failed','blocked','stopped','error','paused']);
 const json=s=>{try{return JSON.parse(s);}catch{return null;}};
 const safeTools=/^(?:get_|list_|read_|search_|preview_|plan_|draft_|check_knowledge|check_requirement_readiness|worker_dispatch_status|lookup_|resolve_web_target)/;
 export const services={
@@ -89,11 +89,12 @@ export class Jobs {
   constructor({rt,config,change}) {
     this.rt=rt;this.config=config;this.change=change;
     this.items=new Map();this.children=new Map();this.outputs=new Map();this.busy=new Set();this.tools=[];
-    this.runs=new Map();
+    this.runs=new Map();this.draining=false;
   }
   get active(){return [...this.items.values()].filter(x=>!finalStates.has(x.state));}
   list(){return [...this.items.values()].reverse().slice(0,100);}
   async begin(opts) {
+    if(this.draining)throw Error('正在准备更新，暂停启动新操作。');
     const job={id:randomUUID(),started:Date.now(),state:'starting',...opts};
     this.items.set(job.id,job);
     if(this.items.size>150)for(const [id,j] of this.items) {
@@ -116,20 +117,34 @@ export class Jobs {
     if(this.active.some(j=>j.critical))throw Error('已有提测或本地操作正在运行，可从任务中心查看进度。');
     const controller=new AbortController();
     const job=await this.begin({type:input.registerOnly?'intake':'codexTest',label:input.registerOnly?'登记提测':'Codex 自动提测',
-      state:'running',critical:true,taskId:input.id,phase:'prepare',step:'准备提测',started:Date.now()});
-    this.runs.set(job.id,controller);
+      state:'running',critical:true,taskId:input.id||input.draftId,phase:input.id?'register':'prepare',step:'准备提测',started:Date.now()});
+    let resolve;
+    const control={controller,finished:new Promise(ok=>{resolve=ok;}),requested:false};
+    const checkpoint=()=>{
+      if(control.requested&&!controller.signal.aborted)controller.abort(new DOMException('任务已暂停','PicoPause'));
+      controller.signal.throwIfAborted();
+    };
+    this.runs.set(job.id,control);
     const progress=patch=>{
       if(controller.signal.aborted)return;
       if(patch.note)patch.note=scrub(patch.note,this.config).slice(0,210);
       if(patch.phase)job.lastStage=({prepare:0,analyze:0,register:1,devices:1,sync:2,test:2,review:3})[patch.phase]??job.lastStage;
-      Object.assign(job,patch);this.change();
+      Object.assign(job,patch);
+      if(job.pausing)job.step=job.role==='worker'?'等待当前派单结束后暂停':'正在保存暂停进度';
+      this.change();
     };
     const complete=({state,output,...result})=>{
-      this.runs.delete(job.id);Object.assign(job,result,{pid:null,stopping:false,note:'',phase:'done'});
-      this.complete(job,state,output);
+      this.runs.delete(job.id);Object.assign(job,result,{pid:null,stopping:false,pausing:false,note:'',phase:'done'});
+      this.complete(job,state,output);resolve(job);
     };
-    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress}).then(complete,e=>
-      complete({state:'error',step:'提测中断',output:e.message,reason:'retry'}));
+    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint}).then(async result=>{
+      if(result.state==='paused'&&!result.taskId){
+        if(!input.shelf)throw Error('暂时无法保存未登记的提测。');
+        result.taskId=await input.shelf.saveDraft(input);
+      }
+      if(input.draftId&&result.taskId&&result.taskId!==input.draftId)await input.shelf.consumeDraft(input.draftId);
+      complete(result);
+    }).catch(e=>complete({state:'error',step:control.requested?'未能保存暂停进度':'提测中断',output:e.message,reason:'retry'}));
     return job.id;
   }
   async start(input) {
@@ -207,11 +222,27 @@ export class Jobs {
     },e=>this.complete(job,'error',e.message));
     return job.id;
   }
+  pause(id) {
+    const job=this.items.get(id),control=this.runs.get(id);
+    if(!job||job.type!=='codexTest'||!control||job.finished||job.stopping)
+      throw Error('只能暂停由当前 Pico 启动、仍在运行的 Codex 提测。');
+    if(!control.requested){
+      control.requested=job.pausing=true;
+      // A claimed worker must commit its own result and release the resources.
+      // Never terminate a registration, a sync or a report halfway through a write.
+      const defer=job.role==='worker'||['register','sync','review'].includes(job.phase);
+      job.step=job.role==='worker'?'等待当前派单结束后暂停':'正在保存暂停进度';
+      this.change();
+      if(!defer)control.controller.abort(new DOMException('任务已暂停','PicoPause'));
+    }
+    return control.finished;
+  }
   stop(id) {
     const job=this.items.get(id),child=this.children.get(id);
     const control=this.runs.get(id);
     if(control&&job?.type==='codexTest'&&!finalStates.has(job.state)){
-      job.stopping=true;job.note='正在停止本次 Codex 调用';this.change();control.abort();return;
+      if(job.pausing)throw Error('正在安全暂停，请等待当前步骤结束。');
+      job.stopping=true;job.note='正在停止本次 Codex 调用';this.change();control.controller.abort();return;
     }
     if(!job?.daemon||finalStates.has(job.state))throw new Error('只能停止由本应用启动的常驻服务。');
     job.stopping=true;job.note='正在停止，等待当前工作结束';this.change();

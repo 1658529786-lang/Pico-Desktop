@@ -15,7 +15,7 @@ copy(verify(join(desktop,'runtime','go-ios-LICENSE.txt'),'d368be6f632f8f928369c6
 const compiler=join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe');
 const updater=join(assets,'PicoUpdate.exe');
 run(compiler,['/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Management.dll',
-  '/out:'+updater,join(desktop,'scripts','PicoUpdate.cs')]);
+  '/out:'+updater,join(desktop,'scripts','PicoUpdate.cs'),join(desktop,'scripts','PicoLocks.cs')]);
 writeFileSync(join(assets,'PicoUpdate.sha256'),hash(updater));
 const repair={};
 for(const name of tools){

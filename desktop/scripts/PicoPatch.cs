@@ -46,7 +46,11 @@ internal static class PicoPatch {
     }
     static string Message(string reason){
         switch(reason){
-          case "busy":return "请先退出 Pico，并关闭正在使用内置工具的会话、设备连接或服务，再重新打开更新程序。";
+          case "busy":
+            if(!String.IsNullOrEmpty(held))return held.StartsWith("Pico (PID ")?
+                "请在系统托盘中退出 "+held+"，再运行此升级程序。任务和设置会保留。":
+                held+" 仍在使用需要替换的文件。请保存工作并在原入口结束该操作，再重新打开升级程序。";
+            return "仍有安装文件被占用，请等待其他更新或测试工作结束后重试。";
           case "network":return "无法下载所需文件。请检查网络和代理，重新打开更新程序可继续下载。";
           case "space":return "磁盘空间不足，请清理可用空间后再试。";
           case "location":return "未找到可升级的 Pico。首次安装请下载 Windows x64 完整安装包（Full.exe）。";
@@ -56,6 +60,7 @@ internal static class PicoPatch {
         }
     }
     static void Display(string line){
+        if(line.StartsWith("LOCKED ")&&users!=null){users.Keep.TryGetValue(line.Substring(7),out held);return;}
         if(line.StartsWith("FAILED ")){failure=line.Split(' ')[1];return;}
         if(window==null)return;
         var p=line.Split(' ');int n;
@@ -73,14 +78,8 @@ internal static class PicoPatch {
         bar.Value=Math.Max(n,bar.Value);detail.Text=message+"  ·  "+bar.Value+"%";
         Application.DoEvents();
     }
-    static bool InUse(string app){
-        using(var finder=new ManagementObjectSearcher("SELECT ExecutablePath FROM Win32_Process"))
-        using(var results=finder.Get())foreach(ManagementObject proc in results){
-            var image=proc["ExecutablePath"] as string;
-            if(!String.IsNullOrEmpty(image)&&image.StartsWith(app+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return true;
-        }
-        return false;
-    }
+    static PicoLocks users;
+    static string held;
     static bool Install(string root,string store,bool isolated){
         string app=Path.Combine(root,"app"),src=Path.Combine(app,"rt","node","node.exe");
         CheckPath(Path.GetDirectoryName(src));
@@ -110,6 +109,7 @@ internal static class PicoPatch {
                 }
                 info.EnvironmentVariables["PATH"]=Environment.SystemDirectory;
                 info.EnvironmentVariables["UV_THREADPOOL_SIZE"]="8";
+                info.EnvironmentVariables["PICO_REUSE"]=String.Join(",",users.Keep.Keys);
                 using(var worker=Process.Start(info)){
                     var lines=new System.Collections.Concurrent.ConcurrentQueue<string>();
                     worker.OutputDataReceived+=(s,e)=>{if(e.Data!=null)lines.Enqueue(e.Data);};
@@ -149,7 +149,10 @@ internal static class PicoPatch {
             failure="busy";
             bool unique;
             using(var mutex=new Mutex(true,@"Local\PicoDesktopPatch-"+(isolated?"Isolated":"User"),out unique)){
-                if(!unique||InUse(app))throw new InvalidOperationException();
+                if(!unique)throw new InvalidOperationException();
+                users=PicoLocks.Check(app,false);
+                held=users.Blocker;
+                if(held!=null)throw new InvalidOperationException();
                 string store=automatic?Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location):
                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PicoUpdater","updates");
                 Directory.CreateDirectory(store);CheckPath(store);

@@ -8,7 +8,7 @@ const formatSize=n=>{
   return (n/1024**unit).toLocaleString('zh-CN',{maximumFractionDigits:1})+' '+units[unit];
 };
 export function SoftwareUpdates({dirty}){
-  const {state,act}=useApp();
+  const {state,act,go}=useApp();
   const u=state.updates;
   const [local,wait]=useState('');
   const ready=u.state==='ready',paused=u.state==='paused',sizing=u.state==='sizing';
@@ -16,7 +16,7 @@ export function SoftwareUpdates({dirty}){
   const labels={
     idle:'可以检查新版本',checking:'正在检查新版本…',current:'已是最新版本',
     sizing:u.count?'正在比对本机文件':'正在获取文件索引',downloading:'正在下载 Pico '+u.available,
-    paused:'下载已暂停',verifying:'正在校验更新…',ready:'Pico '+u.available+' 已就绪',
+    paused:'下载已暂停',verifying:'正在校验更新…',ready:u.preparing||'Pico '+u.available+' 已就绪',
     error:u.received?'下载已中断':'更新未完成'
   };
   const launch=async(name,data)=>{
@@ -36,7 +36,7 @@ export function SoftwareUpdates({dirty}){
           <p>当前版本 {u.version} <span>·</span> Windows x64</p>
         </div>
         {loading?<Btn small icon={Pause} busy={local==='pause'} onClick={()=>launch('pause')}>暂停</Btn>:
-          ready?<Btn primary icon={RotateCw} busy={local==='install'} disabled={locked||!!blocked} onClick={()=>launch('install')}>重启更新</Btn>:
+          ready?<Btn primary icon={RotateCw} busy={!!u.preparing||local==='install'} disabled={locked||!!blocked} onClick={()=>launch('install')}>重启更新</Btn>:
           <Btn icon={resume?Play:RefreshCw} busy={['checking','verifying'].includes(u.state)} disabled={locked} onClick={()=>act('updates.check')}>{resume?'继续下载':'检查更新'}</Btn>}
       </div>
       {(loading||paused||u.state==='verifying'||resume)&&<div className="download-range" role="progressbar" aria-label={sizing?'文件比对':'下载进度'} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
@@ -53,8 +53,13 @@ export function SoftwareUpdates({dirty}){
     </div>
     {u.error&&<Note kind="amber">{u.error}</Note>}
     {u.notice&&<Note kind={u.notice.startsWith('已更新')?'mint':'amber'}>{u.notice}</Note>}
-    {ready&&blocked&&<Note kind="amber">{blocked}</Note>}
-    {ready&&!blocked&&<p>更新会重启 Pico。请先保存工作，个人设置、项目和任务记录会保留。</p>}
+    {ready&&u.preparing&&<Bar indeterminate/>}
+    {ready&&!u.preparing&&(blocked||u.prepareError)&&<Note kind="amber">{blocked||u.prepareError}</Note>}
+    {ready&&!blocked&&!u.preparing&&(u.pauseCount||u.stopCount?<div className="row update-plan">
+      <Pause size={16}/><div className="grow"><strong>确认后将{[u.pauseCount&&'暂停 '+u.pauseCount+' 个提测',u.stopCount&&'关闭 '+u.stopCount+' 个本地服务'].filter(Boolean).join('、')}</strong>
+        <p>{u.pauseCount?'当前派单结束后再更新。重启后可在任务中心继续提测。':'重启后可在「设备与进程」重新启动服务。'}</p></div>
+      <button className="link" onClick={()=>go('tasks')}>查看任务</button>
+    </div>:<p>重启前会断开本机 HUD 连接。设置、附件和报告会保留。</p>)}
     <div className="update-options">
       <div className="setting-row">
         <CloudDownload size={18}/><div className="grow"><strong>自动检查并下载</strong>

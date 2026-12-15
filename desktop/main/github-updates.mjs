@@ -1,5 +1,6 @@
 // The public update channel never calls Git, a credential helper, or the team service.
 import https from 'node:https';
+import {setTimeout as delay} from 'node:timers/promises';
 import {repository,releasePage,manifestName,installerName,fullInstallerName,isVersion} from './release.mjs';
 
 const cdn=new Set(['release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com']);
@@ -10,14 +11,27 @@ export function redirectUrl(value) {
   return url;
 }
 const origin='https://github.com/'+repository+'/releases/download/v';
+const transient=message=>Object.assign(Error(message),{code:'ETIMEDOUT'});
+const retryable=new Set(['ECONNRESET','ETIMEDOUT','EPIPE','EAI_AGAIN','ERR_STREAM_PREMATURE_CLOSE','HTTP_502','HTTP_503','HTTP_504']);
+async function retry(fn,signal){
+  for(let attempt=0;;attempt++){
+    signal?.throwIfAborted();
+    try{return await fn();}
+    catch(e){
+      signal?.throwIfAborted();
+      if(attempt>=2||!retryable.has(e?.code))throw e;
+      await delay(500*(2**attempt),undefined,{signal});
+    }
+  }
+}
 function get(url,headers,signal){
   return new Promise((ok,no)=>{
     signal?.throwIfAborted();
     const req=https.get(url,{headers,signal,minVersion:'TLSv1.2',rejectUnauthorized:true},res=>{
       clearTimeout(limit);ok(res);
     });
-    const limit=setTimeout(()=>req.destroy(Error('连接超时，请检查网络。')),30000);
-    req.setTimeout(45000,()=>req.destroy(Error('下载超时，请重试。')));
+    const limit=setTimeout(()=>req.destroy(transient('连接超时，请检查网络。')),30000);
+    req.setTimeout(45000,()=>req.destroy(transient('下载超时，请重试。')));
     req.on('error',err=>{clearTimeout(limit);no(signal?.aborted?signal.reason:err);});
   });
 }
@@ -70,7 +84,7 @@ export class PublicReader {
         if(cached&&i===0&&[401,403,404,410,618].includes(status)){
           res.destroy();this.links.delete(link);url=new URL(link);continue;
         }
-        if(status>=400)throw Error('GitHub 暂时无法提供更新文件（'+status+'），请稍后重试。');
+        if(status>=400)throw Object.assign(Error('GitHub 暂时无法提供更新文件（'+status+'），请稍后重试。'),{code:'HTTP_'+status});
         if(range)verifyRange(res.headers,status,range.start,range.length,range.total);
         else if(status!==200||res.headers['content-encoding']&&res.headers['content-encoding']!=='identity'){
           throw Error('下载响应不符合预期。');
@@ -82,14 +96,13 @@ export class PublicReader {
     fail();
   }
   async document(signal){
-    const response=await this.open({file:manifestName,signal});
-    const body=await read(response,8192,signal,false);
+    const body=await retry(async()=>read(await this.open({file:manifestName,signal}),8192,signal,false),signal);
     try{return JSON.parse(body.toString('utf8'));}catch{throw Error('无法读取更新清单。');}
   }
   async download(meta,signal,start){
     const {file,version,size}=meta;
     if(!Number.isSafeInteger(start)||start<0||start>=size||size>8*1024**2||file!==installerName(version))fail();
-    const stream=await this.open({version,file,signal,range:start?{start,length:size-start,total:size}:null});
+    const stream=await retry(()=>this.open({version,file,signal,range:start?{start,length:size-start,total:size}:null}),signal);
     if(stream.headers['content-length']!==undefined&&Number(stream.headers['content-length'])!==size-start){
       stream.destroy();throw Error('更新程序大小不符合签名记录。');
     }
@@ -98,7 +111,9 @@ export class PublicReader {
   async range(version,total,start,length,signal){
     if(!isVersion(version)||![start,total,length].every(Number.isSafeInteger)||start<1||length<1||
        length>16*1024**2||start+length>total||total>2147483647)fail();
-    const stream=await this.open({file:fullInstallerName(version),version,signal,range:{start,length,total}});
-    return read(stream,length,signal);
+    return retry(async()=>{
+      const stream=await this.open({file:fullInstallerName(version),version,signal,range:{start,length,total}});
+      return read(stream,length,signal);
+    },signal);
   }
 }

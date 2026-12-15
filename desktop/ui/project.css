@@ -1,4 +1,15 @@
 .filter-row{gap:12px}
+.task-filters{flex-wrap:wrap}
+.job-item{display:flex;align-items:center;border-top:1px solid var(--hair)}
+.job-item>.task-row{border-top:0;flex:1;min-width:0}
+.job-item:has(.task-actions)>.task-row{padding-right:10px}
+.job-item>.task-actions{margin-right:13px}
+.job-item .task-row .grow{min-width:0}
+.task-actions{gap:6px;flex-shrink:0}
+.task-actions .remove-task{color:var(--sub)}
+.task-actions .remove-task:not(:disabled):hover{color:var(--coral);background:color-mix(in srgb,var(--coral) 10%,transparent)}
+.recycled-task .grow{min-width:0}
+@media(max-width:1100px){.task-filters .tabs button{padding-inline:8px}.job-item:has(.task-actions) time{display:none}}
 .inside{padding:13px 18px;border-bottom:1px solid var(--hair)}
 .tight>.card-title+.inside{padding-top:2px}
 .pager{display:flex;align-items:center;gap:8px;padding:13px 18px;border-top:1px solid var(--hair);font-size:12px;color:var(--sub)}

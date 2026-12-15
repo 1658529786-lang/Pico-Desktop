@@ -28,6 +28,6 @@ fs.writeFileSync(join(dir,'PicoPatch.cs'),'\ufeff'+source);
 const compiler=join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe');
 const file=installerName(version),out=join(dist,file);
 run(compiler,['/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Management.dll','/reference:System.Windows.Forms.dll',
-  '/reference:System.Drawing.dll','/win32icon:'+join(app,'assets/icon.ico'),'/resource:'+script+',Pico.Apply','/out:'+out,join(dir,'PicoPatch.cs')],{stdio:'inherit'});
+  '/reference:System.Drawing.dll','/win32icon:'+join(app,'assets/icon.ico'),'/resource:'+script+',Pico.Apply','/out:'+out,join(dir,'PicoPatch.cs'),join(desktop,'scripts','PicoLocks.cs')],{stdio:'inherit'});
 fs.writeFileSync(out+'.sha256',hash(out)+'  '+file+'\r\n');
 console.log('增量更新程序',file,fs.statSync(out).size,hash(out));

@@ -43,7 +43,9 @@ export async function installUponExit({home,bootstrap=home,exe,version,file,targ
         return;
       }
       child.stdin.end();
-      if(code==='BUSY')return no(Error('运行组件正被占用。请先关闭随包会话服务、设备隧道、ADB 或 MCP，再重试。'));
+      if(/^BUSY (?:Pico(?: runtime| HUD)?|Codex|ADB|Node|iOS|Java|Git|Python) \(PID \d{1,10}\)$/.test(code))
+        return no(Error(code.slice(5)+' 仍在使用需要更新的文件。请在原入口结束该操作后重试。'));
+      if(code==='BUSY')return no(Error('仍有组件正在使用更新文件，请稍后重试。'));
       if(code==='CHANGED')return no(Error('安装包或工作台路径发生变化，已取消更新。'));
       no(Error('无法准备更新，请保持 Pico 打开并重试。'));
     };

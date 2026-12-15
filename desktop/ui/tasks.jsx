@@ -1,45 +1,83 @@
 import {DeviceCheck,Phone} from './devices.jsx';
 import {Reply} from './conversations.jsx';
 import React,{useEffect,useState,useMemo,useRef} from 'react';
-import {ArrowRight,ArrowUpRight,BookOpen,Box,ChevronRight,ChevronDown,Check,CheckCircle2,CircleAlert,Clock,FileText,FileSpreadsheet,FolderOpen,History,Image as ImageIcon,Layers,ListChecks,ListTree,Paperclip,Pin,PinOff,Play,Plus,RefreshCw,Search,Square,SquareTerminal,Timer,Trash2,Workflow,X} from 'lucide-react';
+import {ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Box,ChevronRight,ChevronDown,Check,CheckCircle2,CircleAlert,Clock,FileText,FileSpreadsheet,FolderOpen,History,Image as ImageIcon,Layers,ListChecks,ListTree,Paperclip,Pin,PinOff,Pause,Play,Plus,RotateCcw,RefreshCw,Search,Square,SquareTerminal,Timer,Trash2,Workflow,X} from 'lucide-react';
 import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,labelStatus,roleName,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
 import {Scope,TaskRows,TaskAvatar} from './overview.jsx';
 import {subjects,envChoices} from './settings.jsx';
 
 const unfinished=t=>['running','starting'].includes(t.status);
-const filters={all:()=>true,live:unfinished,waiting:t=>['queued','waiting','stale'].includes(t.status),
+const filters={all:()=>true,trash:()=>true,paused:t=>t.status==='paused',live:unfinished,waiting:t=>['queued','waiting','stale'].includes(t.status),
   needs:t=>['blocked','error','failed','partial','stale'].includes(t.status),closed:t=>['passed','finished'].includes(t.status)};
 const matches=(q,arr)=>!q.trim()||arr.join(' ').toLowerCase().includes(q.trim().toLowerCase());
+function TaskActions({run,task,compact=false,modal=false}){
+  const {act,notify,dismiss}=useApp();
+  const [pending,set]=useState('');
+  const waiting=run?.pausing,disabled=!!(pending||waiting||run?.stopping);
+  async function perform(action){
+    if(disabled)return;
+    set(action);
+    try{
+      const ok=await act('task.'+action,run?{jobId:run.id}:{id:task.id});
+      if(!ok)return;
+      if(action==='trash'&&modal)dismiss();
+      notify(action==='pause'?'已暂停，可在任务中心继续运行':'已移入本机回收站');
+    }finally{set('');}
+  }
+  return <div className="row task-actions">
+    {run&&<Btn small={compact} busy={!!waiting||pending==='pause'} disabled={disabled} icon={Pause} onClick={()=>perform('pause')}
+      title={waiting?'当前派单结束后暂停，不再启动下一轮':'保留当前提测，稍后继续'}>{waiting?'暂停中':'暂停'}</Btn>}
+    <Btn small={compact} ghost icon={Trash2} className="remove-task" disabled={disabled} busy={pending==='trash'} title={run?'暂停并删除任务':'移入本机回收站'}
+      aria-label="删除任务" onClick={()=>perform('trash')}>{compact?null:'删除'}</Btn>
+  </div>;
+}
+function RecycledTasks({items}){
+  const {act,notify}=useApp();
+  const [busy,set]=useState('');
+  async function restore(id){
+    set(id);
+    try{if(await act('task.restore',{id}))notify('任务已恢复，运行状态保持不变');}finally{set('');}
+  }
+  return <div className="tasklist">{items.map(t=><div key={t.id} className="task-row recycled-task">
+    <TaskAvatar task={t}/><div className="grow"><strong className="ellipsis" title={t.title}>{t.title}</strong>
+      <div className="sub ellipsis"><Scope task={t}/> · {fmtTime(t.deletedAt,true)} 删除</div></div>
+    <Status value={t.status}/><Btn small icon={RotateCcw} disabled={!!busy} busy={busy===t.id} onClick={()=>restore(t.id)}>恢复</Btn>
+  </div>)}</div>;
+}
 function JobRows({items}){
   const {open}=useApp();
-  return <div className="tasklist jobrows">{items.map(j=><button key={j.id} className="task-row" onClick={()=>open('job',{id:j.id})}>
+  return <div className="tasklist jobrows">{items.map(j=><div key={j.id} className="job-item"><button className="task-row" onClick={()=>open('job',{id:j.id})}>
     <div className={cn('avatar',tone(j.state))}>{active(j)?<Spinner size={17}/>:<SquareTerminal size={17}/>}</div>
     <div className="grow"><strong className="ellipsis">{j.label}</strong>
     <div className="sub ellipsis">{[j.pid?'PID '+j.pid:'',j.port?'端口 '+j.port:'',j.step,j.note].filter(Boolean).join(' · ')||fmtTime(j.started,true)}</div></div>
-    {j.percent!=null&&<span className="mint">{j.percent}%</span>}<Status value={j.state}/><time>{ago(j.finished||j.started)}</time><ChevronRight size={14} className="end-chevron"/></button>)}</div>;
+    {j.percent!=null&&<span className="mint">{j.percent}%</span>}<Status value={j.state}/><time>{ago(j.finished||j.started)}</time><ChevronRight size={14} className="end-chevron"/></button>
+    {j.type==='codexTest'&&active(j)&&<TaskActions run={j} compact/>}</div>)}</div>;
 }
 export function Tasks({route}){
   const {state:s,open,act}=useApp();
   const [filter,choose]=useState(route.filter||'all'),[q,set]=useState(''),[offset,page]=useState(0),[kind,scope]=useState('');
   const busy=s.jobs.filter(active);
-  const rows=s.tasks.filter(t=>(!kind||kind===t.kind)&&matches(q,[t.title,t.id,t.step,t.subject,...t.channels.map(channel)]));
+  const trash=filter==='trash';
+  const rows=(trash?s.trash||[]:s.tasks).filter(t=>(trash||!kind||kind===t.kind)&&matches(q,[t.title,t.id,t.step,t.subject,...t.channels.map(channel)]));
   const filtered=filter==='jobs'?s.jobs.filter(j=>matches(q,[j.label,j.step,j.note,j.taskId,j.pid])):rows.filter(filters[filter]);
   const list=filtered.slice(offset,offset+25);
-  const tabs=[['all','全部',rows.length],['live','执行中'],['waiting','排队与等待'],['needs','需处理'],['closed','已完成'],['jobs','本地操作',s.jobs.length]];
+  const tabs=[['all','全部',rows.length],['live','执行中'],['paused','已暂停',rows.filter(filters.paused).length||undefined],['waiting','排队与等待'],['needs','需处理'],['closed','已完成'],['jobs','本地操作',s.jobs.length]];
   useEffect(()=>page(0),[q,kind,filter]);
   useEffect(()=>{if(offset>=filtered.length&&offset>0)page(0);},[filtered.length,offset]);
   const jobs=busy.filter(j=>filter!=='live'||!j.daemon).filter(j=>matches(q,[j.label,j.step,j.note,j.taskId,j.pid]));
-  return <Page title="任务中心" extra={<><Btn icon={FolderOpen} onClick={()=>act('open',{kind:'outputs'})}>输出目录</Btn>
+  return <Page title={trash?'回收站':'任务中心'} extra={<><Btn ghost icon={trash?ArrowLeft:Trash2} onClick={()=>{choose(trash?'all':'trash');set('');scope('');}}>{trash?'返回任务中心':'回收站'+(s.trash?.length?' · '+s.trash.length:'')}</Btn>
+    <Btn icon={FolderOpen} onClick={()=>act('open',{kind:'outputs'})}>输出目录</Btn>
     <Btn primary icon={Plus} onClick={()=>open('intake')}>新建提测</Btn></>}>
+    {s.taskError&&<Note kind="amber">{s.taskError}</Note>}
     {(s.projectError||s.issues.length>0)&&<Note kind="amber">{s.projectError||s.issues.join(' · ')}</Note>}
     {jobs.length>0&&['all','live'].includes(filter)&&<Card className="tight"><CardTitle icon={SquareTerminal} count={jobs.length} more="操作记录" onMore={()=>choose('jobs')}>本地执行</CardTitle><JobRows items={jobs}/></Card>}
-    <div className="row filter-row"><Tabs value={filter} options={tabs} onChange={choose}/><div className="spacer"/>
+    {trash?<Note>仅从这台电脑的任务列表移除。原始需求、附件和报告仍然保留，恢复后不会自动运行。</Note>:<div className="row filter-row task-filters"><Tabs value={filter} options={tabs} onChange={choose}/><div className="spacer"/>
       {filter!=='jobs'&&<Select aria-label="任务来源" value={kind} onChange={scope} options={[['','所有来源'],...[...new Set(s.tasks.map(t=>t.kind))].map(v=>[v,v])]}/>}
-    </div>
+    </div>}
     <Card className="tight">
-      <div className="row filter-row inside"><SearchBox value={q} onChange={set} placeholder={filter==='jobs'?'搜索操作、进程号':'搜索标题、任务 ID、主体或渠道'}/><div className="spacer"/><span className="sub">{s.scanning?'正在扫描…':filter==='jobs'?'本次使用期间 · '+filtered.length+' 条':'优先展示进行中的任务 · '+filtered.length+' 项'}</span></div>
-      {list.length?(filter==='jobs'?<JobRows items={list}/>:<TaskRows items={list}/>):<Empty icon={ListChecks} title={s.scanning?'正在读取…':q?'没有匹配结果':filter==='jobs'?'暂无本地操作':'这里还没有任务'} desc={q?'尝试更短的关键词。':filter==='all'?'从需求原文开始，登记验收项并跟进派单。':'任务和本地进程的变化会自动更新。'}>
-        {q?<Btn small onClick={()=>set('')}>清空搜索</Btn>:filter==='all'?<Btn small icon={Plus} onClick={()=>open('intake')}>新建提测</Btn>:<Btn small onClick={()=>choose('all')}>显示全部</Btn>}</Empty>}
+      <div className="row filter-row inside"><SearchBox value={q} onChange={set} placeholder={filter==='jobs'?'搜索操作、进程号':'搜索标题、任务 ID、主体或渠道'}/><div className="spacer"/><span className="sub">{s.scanning?'正在扫描…':filter==='jobs'?'本次使用期间 · '+filtered.length+' 条':(trash?'最近删除 · ':'优先展示进行中的任务 · ')+filtered.length+' 项'}</span></div>
+      {list.length?(trash?<RecycledTasks items={list}/>:filter==='jobs'?<JobRows items={list}/>:<TaskRows items={list}/>):<Empty icon={ListChecks} title={s.scanning?'正在读取…':q?'没有匹配结果':trash?'回收站为空':filter==='paused'?'暂无已暂停的任务':filter==='jobs'?'暂无本地操作':'这里还没有任务'} desc={q?'尝试更短的关键词。':trash?'删除的任务可以在这里恢复。':filter==='paused'?'运行中点「暂停」，稍后可以从这里继续。':filter==='all'?'从需求原文开始，登记验收项并跟进派单。':'任务和本地进程的变化会自动更新。'}>
+        {q?<Btn small onClick={()=>set('')}>清空搜索</Btn>:filter==='all'?<Btn small icon={Plus} onClick={()=>open('intake')}>新建提测</Btn>:<Btn small onClick={()=>choose('all')}>{trash?'返回任务中心':'显示全部'}</Btn>}</Empty>}
       <Pager total={filtered.length} limit={25} offset={offset} change={page}/>
     </Card>
   </Page>;
@@ -153,13 +191,22 @@ export function TaskDetail({id}){
   if(!t)return <Modal title="任务详情">{req.error?<Note kind="amber">{req.error}</Note>:<Spinner/>}</Modal>;
   const opts=[['main','概览'],['queue','派单',t.dispatchCount],['criteria','验收项',t.criterionCount],['runs','执行',t.runCount],['report','报告']];
   const commands=[...(id.startsWith('chat-prd-')?[['resume','核对提测计划',RefreshCw]]:[]),['queue','派单状态',Workflow],['candidates','候选用例',ListChecks],['knowledge','知识回执',BookOpen],['report','生成累计报告',FileText]];
+  const external=!running&&(unfinished(t)||['running','starting','queued','waiting'].includes(t.service?.status)||s.jobs.some(j=>j.taskId===id&&active(j)));
+  if(t.draft)return <Modal title="提测草稿" subtitle={fmtTime(t.at,true)} icon={FileText} width={520} footer={<>
+    <TaskActions run={running} task={t} modal/><div className="spacer"/>
+    <Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':'继续运行'}</Btn></>}>
+    <div className="row"><Status value={t.status}/><span>{t.step}</span></div>
+    <p>本次提测在登记前暂停。原文和附件副本保存在本机，继续时会重新读取并登记。</p>
+  </Modal>;
   return <Modal side title={t.title} subtitle={t.id} width={665} footer={<><Btn ghost small icon={FolderOpen} onClick={()=>act('open',{kind:'task',id})}>任务目录</Btn>
     <Btn ghost small icon={pinned?PinOff:Pin} onClick={()=>pref({pinnedTask:pinned?'':id})}>{pinned?'取消固定':'固定到桌面'}</Btn><div className="spacer"/>
     <Btn icon={SquareTerminal} small onClick={()=>open('codex',{id})}>交给 Codex</Btn>
-    {id.startsWith('chat-prd-')&&<Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':data?.background?'继续运行':'运行'}</Btn>}</>}>
+    {id.startsWith('chat-prd-')&&!external&&<Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':t.status==='paused'||data?.background?'继续运行':'运行'}</Btn>}</>}>
     <div className="row task-summary"><Ring size={61} stroke={4.5} value={p} color={tone(t.status)} busy={p===null&&active(t)}><b>{p===null?'—':p+'%'}</b></Ring>
       <div className="grow"><div className="row"><Status value={t.status}/><Scope task={t} full/></div><p className="selectable">{t.step}</p></div>
-      <span className="sub">{ago(t.at)}</span></div>
+      {external?<span className="sub">其他进程执行中</span>:<TaskActions run={running} task={t} modal/>}</div>
+    {external&&<Note>此任务由其他操作、执行聊天或服务控制。请先在原入口处理，再移入回收站。</Note>}
+    {t.status==='paused'&&<Note>已保留任务编号和回执。继续时会先核对进度，再处理剩余步骤。</Note>}
     <DeviceCheck task={t}/>
     {!!t.gapCount&&<Note kind="amber">还有 {t.gapCount} 处原文待核对。请在验收项中查看，交给 Codex 补充适用范围和预期。</Note>}
     <Tabs className="full" value={tab} options={opts} onChange={choose}/>
@@ -220,11 +267,12 @@ export function JobDetail({id}){
   const output=useRequest(()=>api('result',{id}),[id,j?.state,live?s.checkedAt:0],{keep:true});
   const auto=j?.type==='codexTest',isNew=j?.type==='intake',ready=j?.taskId&&s.tasks.find(t=>t.id===j.taskId);
   const pct=j?.percent??percent(j);
-  return <Modal icon={SquareTerminal} title={j?.label||'本地操作'} subtitle={j?fmtTime(j.started,true)+' 启动'+(j.pid?' · PID '+j.pid:'')+(j.port?' · 127.0.0.1:'+j.port:''):''} width={680}
+  return <Modal icon={SquareTerminal} title={j?.label||'本地操作'} subtitle={j?fmtTime(j.started,true)+' 启动'+(j.pid?' · PID '+j.pid:'')+(j.port?' · 127.0.0.1:'+j.port:''):''} width={auto?730:680}
     footer={<><Btn ghost onClick={dismiss}>{live?'在后台继续':'关闭'}</Btn><div className="spacer"/>
       {auto&&j.threadId&&<Btn ghost icon={SquareTerminal} onClick={()=>open('conversations',{threadId:j.threadId})}>查看会话</Btn>}
       {!auto&&output.data&&<CopyBtn text={output.data} label="复制输出"/>}
-      {auto&&live&&<Btn danger icon={Square} busy={j.stopping} onClick={()=>act('stop',{id})}>停止运行</Btn>}
+      {auto&&live&&<TaskActions run={j} modal/>}
+      {auto&&live&&<Btn danger icon={Square} disabled={!!j.pausing} busy={j.stopping} onClick={()=>act('stop',{id})}>停止运行</Btn>}
       {live&&j?.daemon&&<Btn danger busy={j.stopping} icon={Square} onClick={()=>act('stop',{id})}>停止服务</Btn>}
       {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
       {ready&&<Btn icon={ListChecks} onClick={()=>open('task',{id:j.taskId})}>任务详情</Btn>}
@@ -236,7 +284,7 @@ export function JobDetail({id}){
     {j.step&&j.note&&<span className="sub">{j.note}</span>}
     {live&&<Bar value={pct} indeterminate={pct===null} color={tone(j.state)}/>}
     {output.error&&<Note kind="coral">{output.error}</Note>}
-    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>可关闭此面板，在任务中心或桌面进度中继续查看。</div>:['checkAndroid','checkIos'].includes(j.type)?
+    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>{j.pausing?'正在保存进度，已领取的派单完成后暂停。可以关闭此面板。':'暂停后可以继续。已领取的派单会先完成，原始材料和回执均会保留。'}</div>:['checkAndroid','checkIos'].includes(j.type)?
       <ConnectionResult job={j} text={output.data} device={s.devices.find(d=>d.id===j.device)}/>:
       auto&&output.data?<Reply text={output.data}/>:<TextResult text={output.data} empty={live?(j.daemon&&j.state==='running'?'服务已启动，等待客户端连接。':'正在执行…'):'正在读取输出…'}/>}
     {(isNew||auto)&&ready&&<DeviceCheck task={ready} compact/>}

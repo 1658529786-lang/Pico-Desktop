@@ -213,7 +213,7 @@ export class Updates {
     this.candidate={...meta,signed,target};
     this.set({state:'ready',size,received:size,available:meta.version,error:''});
   }
-  async install(handoff){
+  async install(handoff,prepare=async()=>{}){
     if(!this.candidate||this.progress.state!=='ready')throw Error('请先完成下载和校验。');
     return this.single(async signal=>{
       const issue=this.blocker();
@@ -227,6 +227,10 @@ export class Updates {
         this.set({state:'error',error:'安装文件已改变，请重新检查更新。'});
         throw Error('安装文件已改变，已取消本次安装。');
       }
+      if(this.blocker())throw Error(this.blocker());
+      // Validate the selected, signed installer before interrupting any work.
+      await prepare();
+      signal.throwIfAborted();
       if(this.blocker())throw Error(this.blocker());
       this.config.installing=meta.version;
       await this.save();

@@ -10,4 +10,8 @@ const server=createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
   res.end(JSON.stringify({service:'Pico',status:'ready',total:list(1).total}));
 });
+process.once('SIGTERM',()=>{
+  if(server.listening)server.close();
+  else server.once('listening',()=>server.close());
+});
 server.listen(port,'127.0.0.1');

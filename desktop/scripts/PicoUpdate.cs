@@ -14,19 +14,6 @@ internal static class PicoUpdate {
     static string Env(string name) { return Environment.GetEnvironmentVariable("PICO_UPD_"+name); }
     static bool Same(string a,string b) { return String.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
     static void Reply(string value) { Console.Out.WriteLine(value);Console.Out.Flush(); }
-    static bool InUse(string rt,int parentId) {
-        const string query="SELECT ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process";
-        using(var finder=new ManagementObjectSearcher(query))
-        using(var results=finder.Get()){
-            foreach(ManagementObject proc in results){
-                var image=proc["ExecutablePath"] as string;
-                if(String.IsNullOrEmpty(image)||!image.StartsWith(rt,StringComparison.OrdinalIgnoreCase))continue;
-                if(parentId>0 && Convert.ToInt32(proc["ParentProcessId"])==parentId)continue;
-                return true;
-            }
-        }
-        return false;
-    }
     static Process Run(string file,string args,bool hidden) {
         var info=new ProcessStartInfo(file,args);
         info.WorkingDirectory=Path.GetDirectoryName(file);
@@ -48,7 +35,7 @@ internal static class PicoUpdate {
             int pid=Int32.Parse(Env("PID"),CultureInfo.InvariantCulture);
             if(!SafePath(root)||!SafePath(home)||!SafePath(boot)||root.Length>76||!Regex.IsMatch(v,@"^\d{1,5}\.\d{1,5}\.\d{1,5}$")||
                 !Regex.IsMatch(expected,@"^[0-9a-f]{64}$"))return 10;
-            string app=Path.Combine(root,"app"),exe=Path.Combine(app,"Pico.exe"),rt=Path.Combine(app,"rt")+Path.DirectorySeparatorChar;
+            string app=Path.Combine(root,"app"),exe=Path.Combine(app,"Pico.exe");
             string cache=Path.Combine(home,"updates"),setup=Path.Combine(cache,"Pico-"+v+"-Windows-x64-Setup.exe");
             if(!Same(Path.GetDirectoryName(typeof(PicoUpdate).Assembly.Location),cache))return 11;
             foreach(string path in new[]{app,cache,setup}){
@@ -64,17 +51,13 @@ internal static class PicoUpdate {
                 if(current.Handle==IntPtr.Zero||!Same(current.MainModule.FileName,exe)||!Same(Hex(sha.ComputeHash(stream)),expected)){
                     Reply("CHANGED");return 12;
                 }
-                if(InUse(rt,pid)){Reply("BUSY");return 13;}
+                var users=PicoLocks.Check(app,true);
+                if(users.Blocker!=null){Reply("BUSY "+users.Blocker);return 13;}
                 ready=true;
                 Reply("READY");
                 if(Console.In.ReadLine()!="INSTALL")return 14;
                 if(!current.WaitForExit(45000))return 15;
                 try {
-                    int retries=12;
-                    while(InUse(rt,0)){
-                        if(--retries==0)return 16;
-                        Thread.Sleep(600);
-                    }
                     string args=(isolated?"/S /NOICONS ":"/PICOUPDATE ")+"/D="+root;
                     using(Process install=Run(setup,args,isolated)){
                         install.WaitForExit();

@@ -11,7 +11,7 @@ const text=v=>typeof v==='string'?v.replace(/\s+/gu,' ').trim().slice(0,500):'';
 const list=v=>Array.isArray(v)?v:[];
 const byTime=(a,b)=>b.at-a.at;
 const statusOf=s=>({PASS:'passed',FAIL:'failed',BLOCKED:'blocked',ERROR:'error',NOT_RUN:'idle',RUNNING:'running',SKIP:'blocked',SKIPPED:'blocked'})[s]||'review';
-const rank=['running','starting','queued','waiting','stale','idle','blocked','error','failed','review','partial','passed','finished','untracked'];
+const rank=['running','starting','queued','waiting','paused','stale','idle','blocked','error','failed','review','partial','passed','finished','untracked'];
 const live=s=>['running','starting','queued','waiting'].includes(s);
 export const prioritize=(a,b)=>(Number(live(b.status))-Number(live(a.status))) || (live(a.status)&&rank.indexOf(a.status)-rank.indexOf(b.status)) || byTime(a,b);
 const io=async (arr,fn,limit=10)=>{
@@ -189,7 +189,7 @@ export class ProjectReader {
           item.report=report?.value;
           if(/^chat-prd-[a-f0-9]{64}$/.test(id)){
             const saved=await this.file(join(folder,'pico-run.json'),true,256*1024).catch(()=>null);
-            if(saved?.value?.version===1&&saved.value.taskId===id&&['blocked','error','stopped'].includes(saved.value.state)&&
+            if(saved?.value?.version===1&&saved.value.taskId===id&&['blocked','error','stopped','paused'].includes(saved.value.state)&&
               saved.at>=Math.max(requirement?.at||0,report?.at||0))item.background={state:saved.value.state,at:saved.at};
           }
           item.at=Math.max(requirement?.at||0,report?.at||0,info.mtimeMs);
@@ -200,10 +200,13 @@ export class ProjectReader {
         } catch {item.issue='任务记录正在写入或格式异常，请稍后刷新。';}
       }
       const view=taskView(item);
-      if(item.background&&['idle','partial','review'].includes(view.status)&&
+      if(item.background&&(item.background.state==='paused'?
+        !['running','starting'].includes(view.status)&&!['queued','waiting'].includes(item.service?.status):
+        ['idle','partial','review'].includes(view.status))&&
         !(item.dispatches.some(d=>d.at>item.background.at)||item.runs.some(r=>r.at>item.background.at))){
         view.status=item.background.state;
-        view.step=({blocked:'有待处理项，可从原任务继续',error:'上次运行中断',stopped:'已停止，可继续运行'})[view.status];
+        view.at=Math.max(view.at,item.background.at);
+        view.step=({paused:'已暂停，可继续原任务',blocked:'有待处理项，可从原任务继续',error:'上次运行中断',stopped:'已停止，可继续运行'})[view.status];
       }
       view.title=scrub(view.title,this.config);
       records.set(id,{...item,view});
