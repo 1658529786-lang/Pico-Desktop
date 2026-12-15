@@ -15,7 +15,7 @@ const starter=['agent.mjs','AGENTS.md','TESTING.md','qa-service.mjs','regression
   'work/runtime-paths.mjs','work/read-pico-material.py','work/check-android-connection.mjs','work/check-ios-connection.mjs',
   'work/start-appium-http.mjs','work/android-appium-session.mjs','work/ios-execution-lock.mjs','work/ios-native-touch.mjs',
   'work/appium-toolchain.mjs','work/android-helpers.mjs'];
-const files=['assets/mark.svg','Pico-使用指南.md','PUBLIC.md','package.json','package-lock.json',
+const files=['assets/mark.svg','Pico-使用指南.md','PUBLIC.md','BUILD.md','package.json','package-lock.json',
   ...scripts.map(x=>'scripts/'+x),...runtime.map(x=>'runtime/'+x),...starter.map(x=>'starter/'+x)];
 const rules={
   main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:local-tools\.mjs|web-accounts\.mjs|schema\.mjs|update-key\.json)$/,
