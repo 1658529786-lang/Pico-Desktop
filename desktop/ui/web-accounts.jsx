@@ -58,7 +58,7 @@ export function WebAccounts({options,set,Secret}){
       <div><span className="sub">主体</span><Tabs aria="账号主体" value={subject} options={webSubjects} onChange={select} className="full"/></div>
       <div><span className="sub">环境</span><Tabs aria="账号环境" value={group} options={webGroups} onChange={change} className="full"/></div>
     </div>
-    <p>预发和线上共用账号，登录会话独立。留空或遇到滑块时，Pico 会请你在原窗口登录。</p>
+    <p>预发和线上共用账号，登录会话独立。需要扫码或手动登录时，Codex 会提醒你在浏览器中完成授权。</p>
     <div className="web-profiles">{other.map(profile)}
       {direct.length>0&&<div className="web-subtitle row"><ShieldCheck size={15}/>免滑块接口登录</div>}
       {direct.map(profile)}

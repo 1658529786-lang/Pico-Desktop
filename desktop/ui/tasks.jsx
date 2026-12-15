@@ -2,7 +2,7 @@ import {DeviceCheck,Phone} from './devices.jsx';
 import {Reply} from './conversations.jsx';
 import React,{useEffect,useState,useMemo,useRef} from 'react';
 import {ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Box,ChevronRight,ChevronDown,Check,CheckCircle2,CircleAlert,Clock,FileText,FileSpreadsheet,FolderOpen,History,Image as ImageIcon,Layers,ListChecks,ListTree,Paperclip,Pin,PinOff,Pause,Play,Plus,RotateCcw,RefreshCw,Search,Square,SquareTerminal,Timer,Trash2,Workflow,X} from 'lucide-react';
-import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,labelStatus,roleName,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
+import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,envNames,labelStatus,roleName,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
 import {Scope,TaskRows,TaskAvatar} from './overview.jsx';
 import {subjects,envChoices} from './settings.jsx';
 
@@ -142,6 +142,7 @@ export function Intake({reason}){
         {text&&<small className="sub">{text.length} 字</small>}<kbd>Ctrl ↵</kbd>
       </div>
     </div>
+    {pending&&s.projectStatus?.busy&&<Note>正在核对团队 Skill、规则和脚本，完成后自动继续。</Note>}
     {error&&<Note kind="coral">{error}</Note>}
     {form.needsScope&&<Note kind="amber">已保留原材料。请核对主体和环境，确认后再次运行。</Note>}
     <details className="prd-options" open={form.needsScope||undefined} onToggle={e=>{if(form.needsScope&&!e.currentTarget.open)set({needsScope:false});}}><summary><ChevronRight size={15}/><strong>提测选项</strong><span className="spacer"/>
@@ -190,7 +191,9 @@ export function TaskDetail({id}){
   const [tab,choose]=useState('main'),[limit,more]=useState(25);
   if(!t)return <Modal title="任务详情">{req.error?<Note kind="amber">{req.error}</Note>:<Spinner/>}</Modal>;
   const opts=[['main','概览'],['queue','派单',t.dispatchCount],['criteria','验收项',t.criterionCount],['runs','执行',t.runCount],['report','报告']];
-  const commands=[...(id.startsWith('chat-prd-')?[['resume','核对提测计划',RefreshCw]]:[]),['queue','派单状态',Workflow],['candidates','候选用例',ListChecks],['knowledge','知识回执',BookOpen],['report','生成累计报告',FileText]];
+  const commands=[...(id.startsWith('chat-prd-')?[['resume','核对提测计划',RefreshCw]]:[]),
+    ...(t.knowledgeRevision?[['queue','派单状态',Workflow],['candidates','候选用例',ListChecks],['knowledge','知识回执',BookOpen]]:[]),
+    ['report','生成累计报告',FileText]];
   const external=!running&&(unfinished(t)||['running','starting','queued','waiting'].includes(t.service?.status)||s.jobs.some(j=>j.taskId===id&&active(j)));
   if(t.draft)return <Modal title="提测草稿" subtitle={fmtTime(t.at,true)} icon={FileText} width={520} footer={<>
     <TaskActions run={running} task={t} modal/><div className="spacer"/>
@@ -200,6 +203,7 @@ export function TaskDetail({id}){
   </Modal>;
   return <Modal side title={t.title} subtitle={t.id} width={665} footer={<><Btn ghost small icon={FolderOpen} onClick={()=>act('open',{kind:'task',id})}>任务目录</Btn>
     <Btn ghost small icon={pinned?PinOff:Pin} onClick={()=>pref({pinnedTask:pinned?'':id})}>{pinned?'取消固定':'固定到桌面'}</Btn><div className="spacer"/>
+    {id.startsWith('chat-prd-')&&!t.draft&&<Btn ghost small icon={SquareTerminal} onClick={()=>open('conversations',{taskId:id})}>需求会话</Btn>}
     {!id.startsWith('chat-prd-')&&<Btn icon={SquareTerminal} small onClick={()=>job({type:'codexReview',taskId:id})}>Codex 核对</Btn>}
     {id.startsWith('chat-prd-')&&!external&&<Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':t.status==='paused'||data?.background?'继续运行':'运行'}</Btn>}</>}>
     <div className="row task-summary"><Ring size={61} stroke={4.5} value={p} color={tone(t.status)} busy={p===null&&active(t)}><b>{p===null?'—':p+'%'}</b></Ring>
@@ -213,11 +217,11 @@ export function TaskDetail({id}){
     {req.error&&<Note kind="amber">{req.error}</Note>}
     {tab==='criteria'&&data?.gaps?.some(Boolean)&&<Card><CardTitle>待核对原文</CardTitle><p className="selectable preview-text">{data.gaps.filter(Boolean).join('\n')}</p></Card>}
     {data?<>{tab==='main'?<>
-      {running?<button className="live-codex row" onClick={()=>open('job',{id:running.id})}><Spinner size={15}/><b>Codex</b><span className="grow ellipsis">{running.step}</span>查看进度 <ChevronRight size={14}/></button>:data.background&&<details className="disclosure"><summary><ChevronRight size={14}/><strong className="grow">上次后台运行</strong><Status value={data.background.state}/><small>{ago(data.background.at)}</small></summary><div className="details-body"><Reply text={data.background.summary}/></div></details>}
+      {running?<button className="live-codex row" onClick={()=>open('job',{id:running.id})}><Spinner size={15}/><b>Codex</b><span className="grow ellipsis">{running.step}</span>查看进度 <ChevronRight size={14}/></button>:data.background&&<details className="disclosure"><summary><ChevronRight size={14}/><strong className="grow">{data.background.historical?'历史记录 · 派单已有新进展':'上次运行记录'}</strong><Status value={data.background.state}/><small>{ago(data.background.at)}</small></summary><div className="details-body"><Reply text={data.background.summary}/></div></details>}
       <Breakdown items={[[t.unit||'完成进度',t.total?t.done+' / '+t.total:'—','mint'],['已收回执',t.receipts],['受阻派单',t.blocked,t.blocked?'amber':'dim'],['报告结论',t.verdict||'—']]}/>
       <Note>{t.progressKind==='dispatch'?'每张派单只计最新一轮。收到有效通过或失败回执才算有结论。':t.progressKind==='case'?'按计划内用例的最新执行结论统计进度。':'验收项等待拆解或补充。'} 进度和业务验收结论分开统计。</Note>
       {t.service&&<LabelValue label="服务队列">{t.service.step} · 待处理 {t.service.queued}</LabelValue>}
-      <CardTitle>常用操作</CardTitle><div className="action-grid">{commands.map(([type,label,Icon])=><Btn icon={Icon} key={type} onClick={()=>job({type,taskId:id})}>{label}</Btn>)}</div>
+      <CardTitle>常用操作</CardTitle><div className="action-grid">{commands.map(([type,label,Icon])=><Btn icon={Icon} key={type} onClick={()=>type==='knowledge'?open('knowledge',{id}):job({type,taskId:id})}>{label}</Btn>)}</div>
       {data.dispatches.length>0&&<><CardTitle more="全部派单" onMore={()=>choose('queue')}>最新进展</CardTitle><DispatchRows items={data.dispatches.slice(0,4)}/></>}
       {!!data.criteria.length&&<><CardTitle more="全部验收项" onMore={()=>choose('criteria')}>验收范围</CardTitle><p className="preview-text selectable">{data.criteria.slice(0,3).map(x=>x.text).join('\n')}</p></>}
       </>:tab==='queue'?<>{data.dispatches.length?<DispatchRows items={data.dispatches}/>:<Empty icon={ListTree} title="暂无派单" desc="运行后，Pico 会自动分发已就绪的团队派单，收到回执后继续下一张。"/>}
@@ -261,6 +265,31 @@ function ConnectionResult({job:j,text,device}){
     {text&&<details><summary>技术详情</summary><TextResult text={text}/></details>}
   </div>;
 }
+function CaseRunResult({job,text}){
+  if(active(job))return <div className="connection-result">
+    {job.phase==='web-login'?<Note kind="amber">{job.note}</Note>:<span className="sub" role="status">正在执行已确认的用例。需要本人授权时请留意测试窗口。</span>}
+  </div>;
+  let report;
+  try{report=JSON.parse(text);}catch{}
+  if(!Array.isArray(report?.results)||!report.results.length||report.taskId!==job.taskId)
+    return <TextResult text={text} empty="正在读取用例结果…"/>;
+  const names=new Map((Array.isArray(report.plan?.cases)?report.plan.cases:[]).map(r=>[r?.id,r?.name]));
+  const states={PASS:'passed',FAIL:'failed',ERROR:'error',BLOCKED:'blocked',SKIPPED:'idle'};
+  const label=v=>typeof v==='string'?v:'';
+  return <div className="connection-result">
+    {report.results.filter(Boolean).map((r,i)=>{
+      const message=label(r.message);
+      return <div key={i} className="stack">
+        <div className="row"><strong className="grow">{label(names.get(r.caseId))||label(r.caseId)||'用例 '+(i+1)}</strong>
+          <Status value={Object.hasOwn(states,r.status)?states[r.status]:'review'}/></div>
+        <div className="sub selectable">{[label(r.scope?.subject),Object.hasOwn(envNames,r.scope?.environment)?envNames[r.scope.environment]:label(r.scope?.environment),label(r.runId)].filter(Boolean).join(' · ')}</div>
+        {message&&<Note kind={r.status==='PASS'?'mint':'amber'}>{message}</Note>}
+        {message==='无法完成独立浏览器核验。'&&<p>旧版执行器没有记录具体连接原因。请检查独立测试窗口是否可响应，确认其他任务已释放后再试。</p>}
+      </div>;
+    })}
+    <details><summary>技术详情</summary><TextResult text={text}/></details>
+  </div>;
+}
 function MiniCheck({check}){
   const {stage,message}=check;
   const titles={discover:'查找微信开发者工具',checking:'检查小程序环境',connecting:'验证调试连接',
@@ -278,26 +307,32 @@ export function JobDetail({id}){
   const auto=j?.type==='codexTest',isNew=j?.type==='intake',ready=j?.taskId&&s.tasks.find(t=>t.id===j.taskId);
   const pct=j?.percent??percent(j);
   return <Modal icon={SquareTerminal} title={j?.label||'本地操作'} subtitle={j?fmtTime(j.started,true)+' 启动'+(j.pid?' · PID '+j.pid:'')+(j.port?' · 127.0.0.1:'+j.port:''):''} width={auto?730:680}
-    footer={<><Btn ghost onClick={dismiss}>{live?'在后台继续':'关闭'}</Btn><div className="spacer"/>
+    footer={<><Btn ghost onClick={dismiss}>{live?auto?'收起':'在后台继续':'关闭'}</Btn><div className="spacer"/>
       {auto&&j.threadId&&<Btn ghost icon={SquareTerminal} onClick={()=>open('conversations',{threadId:j.threadId})}>查看会话</Btn>}
-      {!auto&&output.data&&<CopyBtn text={output.data} label="复制输出"/>}
+      {!auto&&!j?.type?.startsWith('codex')&&output.data&&<CopyBtn text={output.data} label="复制输出"/>}
       {auto&&live&&<TaskActions run={j} modal/>}
       {auto&&live&&<Btn danger icon={Square} disabled={!!j.pausing} busy={j.stopping} onClick={()=>act('stop',{id})}>停止运行</Btn>}
       {live&&j?.daemon&&<Btn danger busy={j.stopping} icon={Square} onClick={()=>act('stop',{id})}>停止服务</Btn>}
+      {auto&&!live&&j.reason==='version'&&<Btn onClick={()=>act('site',{id:'codex'})}>获取 Codex</Btn>}
       {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
       {ready&&<Btn icon={ListChecks} onClick={()=>open('task',{id:j.taskId})}>任务详情</Btn>}
       {ready&&!live&&(isNew||auto&&j.state!=='finished')&&<Btn primary icon={Play} onClick={()=>job({type:'codexTest',taskId:j.taskId})}>{isNew?'运行':'继续运行'}</Btn>}</>}>
     {j?<><div className="row"><Status value={j.state}/><span className="sub grow">{j.step||j.note||(j.daemon&&live?'常驻服务':'')}</span>
       {pct!=null&&<b>{pct}%</b>}{j.finished?<small>用时 {Math.max(.1,(j.finished-j.started)/1000).toFixed(1)} 秒</small>:<small>{elapsed(j.started)}</small>}</div>
     {auto&&<CodexFlow job={j} live={live}/>}
+    {j.workflow&&<div role="status" className={cn('row','sub',!j.workflow.verified&&'amber')}><Dot kind={j.workflow.verified?'mint':'amber'}/>{j.workflow.text}</div>}
     {auto&&!!j.dispatchCount&&<div className="row sub" role="status"><Workflow size={14}/>已自动分发 {j.dispatchCount} 张派单 · 已收到 {j.receivedCount||0} 份回执</div>}
-    {j.step&&j.note&&<span className="sub">{j.note}</span>}
+    {j.step&&j.note&&j.phase!=='web-login'&&<span className="sub">{j.note}</span>}
     {auto&&j.deviceAnalysis&&<div className="review-analysis"><b>设备复核</b><p>{j.deviceAnalysis}</p></div>}
     {auto&&j.miniCheck&&<MiniCheck check={j.miniCheck}/>}
     {live&&<Bar value={pct} indeterminate={pct===null} color={tone(j.state)}/>}
     {output.error&&<Note kind="coral">{output.error}</Note>}
-    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>{j.pausing?'正在保存进度，已领取的派单完成后暂停。可以关闭此面板。':'Pico 正在后台运行，可关闭面板。已就绪的派单将逐张执行并自动汇总。'}</div>:['checkAndroid','checkIos'].includes(j.type)?
+    {auto&&j.section&&<div className="chat-live-bar"><FolderOpen size={16}/><b className="grow ellipsis">{j.section}</b>
+      <span className="sub ellipsis">{j.chatLabel}</span>
+      {j.threadId&&j.taskId&&<Btn small icon={SquareTerminal} onClick={()=>act('prd.openThread',{taskId:j.taskId,threadId:j.threadId})}>在 Codex 中打开</Btn>}</div>}
+    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>{j.pausing?'正在保存进度，已领取的派单完成后暂停。可以关闭此面板。':'Codex 会话按需求归组。已就绪的派单将逐张执行并自动汇总，可随时查看进度。'}</div>:['checkAndroid','checkIos'].includes(j.type)?
       <ConnectionResult job={j} text={output.data} device={s.devices.find(d=>d.id===j.device)}/>:
+      j.type==='run'?<CaseRunResult job={j} text={output.data}/>:
       auto&&output.data?<Reply text={output.data}/>:<TextResult text={output.data} empty={live?(j.daemon&&j.state==='running'?'服务已启动，等待客户端连接。':'正在执行…'):'正在读取输出…'}/>}
     {(isNew||auto)&&ready&&<DeviceCheck task={ready} compact/>}
     {isNew&&j.taskId&&(ready?.gapCount?<Note kind="amber">已登记，还有 {ready.gapCount} 处原文待核对。可在「任务详情 → 验收项」查看，点击运行后继续核对。</Note>:

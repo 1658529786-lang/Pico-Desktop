@@ -112,7 +112,7 @@ export function SessionDetail({session}){
   </Modal>;
 }
 export function Codex({target}){
-  const {state:s,act,open}=useApp(),link=s.link||{};
+  const {state:s,act,open,job}=useApp(),link=s.link||{};
   const [text,write]=useState(''),[selected,choose]=useState(target||''),[pending,wait]=useState('');
   const [feedback,info]=useState(''),[error,fail]=useState('');
   const [checks,setChecks]=useState(null);
@@ -153,32 +153,42 @@ export function Codex({target}){
     {feedback?<Note kind="mint">{feedback}</Note>:!target&&<Note>首次使用请登录 Codex 并信任当前项目。日常提测只需提供 PRD，点击「运行」后由 Pico 自动分发和跟进。</Note>}
     {error&&<Note kind="coral">{error}</Note>}
     <div className="row wrap"><button className="link" onClick={()=>act('site',{id:'mcp'})}>查看 MCP 使用说明 <ArrowUpRight size={13}/></button><span className="spacer"/>
-    {link.cli&&<CopyBtn text={link.cli} label="复制 CLI 入口"/>}</div>
+    {!target&&<Btn small icon={SquareTerminal} disabled={!!pending} busy={pending==='project'} onClick={async()=>{
+      wait('project');try{await job({type:'codexProject'});}finally{wait('');}
+    }}>用 Codex 检查流程</Btn>}</div>
   </Modal>;
 }
 export function Relay({text='',prefer=''}){
   const {open,act,state:s}=useApp();
-  const req=useRequest(()=>api('agent.targets'),[],{disabled:!s.agent.online});
-  const [q,set]=useState(prefer),[id,choose]=useState(''),[body,write]=useState(text);
-  const rows=(req.data||[]).filter(r=>[r.client,r.name,r.project].join(' ').toLowerCase().includes(q.toLowerCase()));
-  const selected=rows.find(r=>r.id===id&&r.reachable!==false);
+  const cc=prefer==='claude';
+  const req=useRequest(()=>api('agent.targets'),[s.config.workspace],{disabled:!s.agent.online});
+  useEffect(()=>{
+    if(cc&&!s.agent.online&&s.config.agentHud&&!s.agent.connecting)void act('agent.reconnect');
+  },[cc,s.config.workspace]);
+  const [q,set]=useState(''),[id,choose]=useState(''),[body,write]=useState(text);
+  const choices=(req.data||[]).filter(r=>!cc||/^claude(?:[ _-]?code)?(?:[ _-]cli)?$/i.test(r.client));
+  const online=choices.filter(r=>r.reachable!==false);
+  const rows=choices.filter(r=>[r.client,r.name,r.project].join(' ').toLowerCase().includes(q.toLowerCase()));
+  const current=id||(cc&&online.length===1?online[0].id:'');
+  const selected=rows.find(r=>r.id===current&&r.reachable!==false);
   const [sending,wait]=useState(false);
   const next=async()=>{
     if(sending||!selected)return;
     wait(true);
     try{
-      const jobId=await act('agent.route',{id,text:body});
+      const jobId=await act('agent.route',{id:selected.id,text:body,whitebox:cc});
       if(jobId)open('job',{id:jobId});
     }finally{wait(false);}
   };
-  return <Modal icon={MessagesSquare} title="跨 Agent 交接" subtitle="由真实的 Codex 会话通过 Pico HUD 转交消息" width={675} footer={<>
+  return <Modal icon={MessagesSquare} title={cc?'交给 Claude Code':'跨 Agent 交接'} subtitle={cc?'Codex CLI 将通过 Pico HUD 转交已核对的仓库和问题':'由真实的 Codex 会话通过 Pico HUD 转交消息'} width={675} footer={<>
     <span className="spacer"/>
     <Btn primary busy={sending} disabled={sending||!body.trim()||!selected} icon={Send} onClick={next}>通过 Codex 发送</Btn></>}>
     <div className="row"><SearchBox value={q} onChange={set} placeholder="搜索接收方、项目或会话"/><div className="spacer"/><Btn small icon={RefreshCw} busy={req.busy} disabled={!s.agent.online} onClick={req.reload}>刷新</Btn></div>
-    {rows.length?<div className="target-list">{rows.map(r=><button className={cn('row',r.id===id&&'selected')} key={r.id} onClick={()=>choose(r.id)} disabled={r.reachable===false} title={r.reason||r.id}>
+    {rows.length?<div className="target-list">{rows.map(r=><button className={cn('row',r.id===current&&'selected')} key={r.id} onClick={()=>choose(r.id)} disabled={r.reachable===false} title={r.reason||r.id}>
       <div className="grow"><strong className="ellipsis">{r.name}</strong><div className="sub ellipsis">{[r.client,r.project,r.id.slice(-8)].filter(Boolean).join(' · ')}</div></div>
-      {r.id===id?<Check size={17} className="mint"/>:<span className="sub">{r.reachable===false?'不可达':labelStatus(r.state)}</span>}</button>)}</div>:
-      <Empty compact title={req.busy?'正在查询可达会话…':'没有匹配的接收方'} desc={req.error||'请检查 Pico HUD 的消息设置，启动目标 Agent 并允许接收消息。'}>
+      {r.id===current?<Check size={17} className="mint"/>:<span className="sub">{r.reachable===false?'不可达':labelStatus(r.state)}</span>}</button>)}</div>:
+      <Empty compact title={req.busy||s.agent.connecting?'正在查询可达会话…':cc?'未找到 Claude Code 会话':'没有匹配的接收方'} desc={req.error||(cc?'交接内容保留在本窗口。请确认 Claude Code 已开启消息接收。':'请检查 Pico HUD 的消息设置，启动目标 Agent 并允许接收消息。')}>
+      {!s.agent.online&&s.config.agentHud&&<Btn small icon={RefreshCw} busy={s.agent.connecting} onClick={()=>act('agent.reconnect')}>重新连接</Btn>}
       <Btn small icon={ArrowUpRight} onClick={()=>act('agent.open')}>插件与设置</Btn></Empty>}
     <Field label="交接内容" info={<small>请先检查敏感信息</small>}><textarea rows="6" aria-label="交接内容" value={body} onChange={e=>write(e.target.value)} maxLength={9000} placeholder="交代目标、范围、证据和期望的回执…"/></Field>
     <Note>确认后，Pico 会在后台调用 Codex 核对接收方并排队发送一次。可在本地执行记录中查看结果。</Note>

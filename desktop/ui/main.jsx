@@ -2,10 +2,11 @@ import {DeviceView,DeviceHelp,DeviceReview} from './devices.jsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity,ArrowRight,ArrowUpRight,BookOpen,Boxes,ChartNoAxesCombined,Check,CheckCircle2,ChevronDown,ChevronRight,CircleAlert,Command,Copy,Files,Folder,FolderOpen,GitFork,Grid2X2,Home,LayoutDashboard,Layers,Library,LibraryBig,ListChecks,MessagesSquare,Minus,MonitorSmartphone,PanelLeft,PanelTop,PanelsTopLeft,Pin,Plus,Power,RefreshCw,Search,Settings2,Square,SquareTerminal,X} from 'lucide-react';
-import {api,win,cn,AppContext,useApp,fmtTime,ago,active,envNames,Dot,Spinner,Btn,AppLogo,Status,Modal,SearchBox,Empty,Note} from './core.jsx';
+import {api,win,cn,AppContext,useApp,fmtTime,ago,active,envNames,Dot,Spinner,Btn,AppLogo,AppVersion,Status,Modal,SearchBox,Empty,Note} from './core.jsx';
 import {Overview,Mini} from './overview.jsx';
 import {Welcome,Settings} from './settings.jsx';
 import {Tasks,TaskDetail,JobDetail,Intake} from './tasks.jsx';
+import {KnowledgeReview} from './knowledge.jsx';
 import {System,Tools,ToolView,Cases,CaseView} from './project.jsx';
 import {Agents,SessionDetail,Relay,Codex} from './agents.jsx';
 import {Repos,BranchPicker,CommitDetail,Brief} from './repos.jsx';
@@ -22,7 +23,7 @@ const sections=[
   ['agents','Pico HUD',Activity,Agents],['cases','用例库',LibraryBig,Cases],['tools','项目工具',Boxes,Tools],['git','代码仓库',GitFork,Repos],
   ['team','团队知识库',BookOpen,Team],['settings','偏好设置',Settings2,Settings]
 ];
-const popups={conversations:Conversations,device:DeviceView,'device-help':DeviceHelp,task:TaskDetail,job:JobDetail,intake:Intake,case:CaseView,tool:ToolView,session:SessionDetail,codex:Codex,relay:Relay,
+const popups={conversations:Conversations,device:DeviceView,'device-help':DeviceHelp,task:TaskDetail,job:JobDetail,knowledge:KnowledgeReview,intake:Intake,case:CaseView,tool:ToolView,session:SessionDetail,codex:Codex,relay:Relay,
   note:NoteEditor,submission:Submission,branch:BranchPicker,commit:CommitDetail,brief:Brief,palette:Palette,confirm:Confirm,guide:Guide};
 class Boundary extends React.Component {
   state={error:false};
@@ -59,7 +60,7 @@ function Sidebar({page}){
     {key==='team'&&s.team?.enabled&&(s.team.error||s.team.conflicts?<Dot kind="amber"/>:s.team.changes>0?<span className="nav-count">{s.team.changes}</span>:null)}
     {key==='tasks'&&count>0&&<span className="nav-count">{count}</span>}{key==='agents'&&s.agent.online&&<Dot/>}</button>;
   return <aside className="sidebar">
-    <div className="brand"><AppLogo size={29}/><b>Pico</b></div>
+    <div className="brand"><AppLogo size={29}/><b>Pico</b><AppVersion/></div>
     <button className="finder" onClick={()=>open('palette')}><Search size={15}/><span className="grow">快速查找</span><kbd>Ctrl K</kbd></button>
     <nav><div className="section-label">工作台</div>{sections.slice(0,4).map(item)}
     <button className="navitem" onClick={()=>open('conversations')}><MessagesSquare size={17} strokeWidth={1.75}/>Codex 会话<span className="spacer"/>{s.jobs.some(j=>active(j)&&j.type==='codexTest')&&<Dot/>}</button>

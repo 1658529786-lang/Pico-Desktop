@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {loadConfig,validateProject,executionEnv} from './config.mjs';
 
 import {activeHome} from './storage.mjs';
+import {localTicketCommand,ticketConfig,ticketEnv} from './task-bridge.mjs';
 const [inputHome,expected,kind,...args]=process.argv.slice(2);
 const rt=fileURLToPath(new URL('../../../rt/',import.meta.url));
 async function main(){
@@ -16,7 +17,8 @@ async function main(){
   const dir=await validateProject(expected);
   if(['mcp','gitlab'].includes(kind)&&relative(await realpath(process.cwd()),dir)!=='')
     throw Error('MCP 工作目录和所选项目不同，请在 Pico 的连接管理中更新路径。');
-  const config=await loadConfig(home);
+  const local=localTicketCommand(kind,args);
+  const config=local?await ticketConfig(home,dir):await loadConfig(home);
   if(!config || relative(expected,config.workspace)!=='')throw new Error('项目已切换，请在 Pico 中重新连接此目录。');
   if(kind==='gitlab'){
     const {runConnector}=await import('./gitlab-mcp.mjs');
@@ -29,14 +31,15 @@ async function main(){
     const sync=team.init().then(()=>team.sync()).catch(()=>{});
     await Promise.race([sync,new Promise(ok=>{timer=setTimeout(ok,2400);})]);clearTimeout(timer);
   }
-  if((process.env.PICO_MINI_PROFILE||config.enabled.includes('mini')&&!config.values.QA_WECHAT_DEVTOOLS_DIR)&&process.env.PICO_CONNECTION_CHECK!=='1'){
+  if(!local&&(process.env.PICO_MINI_PROFILE||config.enabled.includes('mini')&&!config.values.QA_WECHAT_DEVTOOLS_DIR)&&process.env.PICO_CONNECTION_CHECK!=='1'){
     const {discoverWechat}=await import('../shared/local-tools.mjs');
     await discoverWechat();
   }
   const env=executionEnv(rt,config,process.env,kind);
+  if(local)ticketEnv(config,env);
   if(['agent','mcp'].includes(kind)&&/^chat-prd-[a-f0-9]{64}$/.test(process.env.PICO_APPROVED_PRODUCTION))
     env.PICO_APPROVED_PRODUCTION=process.env.PICO_APPROVED_PRODUCTION;
-  if(process.env.PICO_MINI_PROFILE&&['agent','mcp'].includes(kind)){
+  if(!local&&process.env.PICO_MINI_PROFILE&&['agent','mcp'].includes(kind)){
     const {applyMiniSession}=await import('./mini-runtime.mjs');
     if(!await applyMiniSession({home,config,env}))env.PICO_MINI_RECHECK='1';
   }

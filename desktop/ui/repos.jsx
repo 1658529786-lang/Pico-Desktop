@@ -1,6 +1,6 @@
 import React,{useState,useEffect,useMemo} from 'react';
 import {ArrowUpRight,Check,CircleCheck,ClipboardCheck,Code2,Database,Download,ExternalLink,Folder,FolderOpen,GitBranch,GitCommitHorizontal,GitFork,KeyRound,MessagesSquare,RefreshCw,Server,ShieldCheck,SquareTerminal,X} from 'lucide-react';
-import {api,cn,useApp,format,short,fmtTime,active,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,SearchBox,Select,Field,Modal,useRequest,Provider,Breakdown,LabelValue,Pager,TextResult,CopyBtn,envNames} from './core.jsx';
+import {api,cn,useApp,format,short,fmtTime,active,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,SearchBox,Select,Field,Modal,useRequest,Provider,Breakdown,LabelValue,Pager,TextResult,envNames} from './core.jsx';
 import {envChoices} from './settings.jsx';
 const groups={healthhospital:'后端','hospital-web':'前端'};
 const defaultRef=environment=>({qa:'develop',stage:'release'})[environment]||'';
@@ -115,10 +115,10 @@ export function Brief({repos,environment}){
     try{const r=await act('git.brief',{repos,subject,environment:envNames[environment],question,taskId});if(r)show(r);}finally{wait(false);}
   };
   return <Modal title="Claude Code 白盒核对" subtitle={repos.length+' 个仓库 · '+envNames[environment]} width={710}
-    footer={text?<><Btn ghost onClick={()=>show('')}>返回编辑</Btn><span className="spacer"/><CopyBtn text={text} label="复制交接内容"/>
-      <Btn primary icon={MessagesSquare} onClick={()=>open('relay',{text,prefer:'claude'})}>通过 Pico HUD 交接</Btn></>:<>
+    footer={text?<><Btn ghost onClick={()=>show('')}>返回编辑</Btn><span className="spacer"/>
+      <Btn primary icon={MessagesSquare} onClick={()=>open('relay',{text,prefer:'claude'})}>由 Codex 转交</Btn></>:<>
       <span className="sub grow">{s.config.enabled.includes('gitlab')&&s.config.saved.includes('GITLAB_PAT')?'将向 GitLab 核对所选分支最新提交':'使用本地记录的远端提交，稍后需核对'}</span><Btn primary busy={busy} disabled={!question.trim()} icon={ClipboardCheck} onClick={generate}>生成并核对</Btn></>}>
-    {text?<><TextResult text={text}/><Note>请确认分支和提交与目标环境一致。未连接 CC 时，可复制这段内容到已授权的 Claude Code 会话。</Note></>:<>
+    {text?<><TextResult text={text}/><Note>核对分支和提交后，Codex CLI 会通过 Pico HUD 将以上内容发给选定的 Claude Code 会话。</Note></>:<>
     <div className="stack repo-summary">{repos.map(x=><div className="row" key={x.full}><GitBranch size={14}/><span className="grow ellipsis">{x.full}</span><span className="tag">{x.branch}</span></div>)}</div>
     <Field label="关联原任务" info={<small>可选</small>}><Select aria-label="关联原任务" value={taskId} onChange={v=>{choose(v);const t=s.tasks.find(x=>x.id===v);if(t?.subject)set(t.subject);}} options={[['','不关联'],...s.tasks.filter(t=>!t.environment||t.environment===environment).map(t=>[t.id,t.title+' · '+t.id.slice(-8)])]}/></Field>
     <Field label="主体"><input aria-label="主体" value={subject} onChange={e=>set(e.target.value)} placeholder="填写适用地域与业务主体"/></Field>

@@ -1,4 +1,5 @@
-import {BrowserWindow,dialog,clipboard,shell} from 'electron';
+import {app,BrowserWindow,dialog,clipboard,shell} from 'electron';
+import {linkFor as threadUrl} from './agents.mjs';
 import {existsSync,readFileSync} from 'node:fs';
 import {join,relative,resolve,dirname,basename,extname} from 'node:path';
 import {realpath,readFile,lstat,readdir,mkdir} from 'node:fs/promises';
@@ -20,13 +21,15 @@ import {installUponExit} from './install-update.mjs';
 import {releasePage} from './release.mjs';
 import {personal} from './config.mjs';
 import {TeamLibrary} from './team.mjs';
-import {syncProject} from './team-project.mjs';
+import {syncProject,projectInUse,workflowNotice} from './team-project.mjs';
+import {projectPrompt,toolPrompt} from './project-assistant.mjs';
 import {teamUrl} from './note-policy.mjs';
 import {checkProject,owners} from './project-check.mjs';
 import {readLocation,chooseLocation,projectAt,storeLocation,openLocation} from './storage.mjs';
 import {addMaterials,selection,fileFilters} from './materials.mjs';
 import {readRun} from './qa-run.mjs';
-import {projectChats} from './codex-chats.mjs';
+import {inspectKnowledge} from './knowledge-status.mjs';
+import {taskConversations} from './codex-chats.mjs';
 import {integration,rebuildManaged,openCodex,reviewPrompt,viaAgentHud,queueCodex} from './codex.mjs';
 import {projects,branches,syncRepo,localProjects,inspectRepo,reposRoot,repoPath,knownProjects,ccBrief,verifyHead} from './gitlab.mjs';
 
@@ -174,7 +177,8 @@ export class Studio {
     let meta;
     try{meta=JSON.parse(await readFile(join(c.workspace,'.pico-manifest.json'),'utf8'));}catch{}
     this.projectStatus={enabled:c.mode==='bundled'&&c.enabled.includes('gitlab')&&!!c.values.GITLAB_PAT,
-      starter:!!meta?.publicStarter,revision:meta?.team?.revision||0,total:meta?.team?.total||0,busy:false,error:'',at:0};
+      starter:!!meta?.publicStarter,revision:meta?.team?.revision||0,total:meta?.team?.total||0,busy:false,error:'',at:0,
+      deferred:false,verified:false,conflicts:0,files:0,commit:meta?.team?.commit||''};
     this.team=new TeamLibrary({home:this.home,config:c,git:this.env.git,change:()=>{if(this.generation===g)this.notify();}});
     const team=this.team;
     this.hud=new AgentHud(this.rt,this.env.hud);
@@ -225,30 +229,43 @@ export class Studio {
     if(!this.projectStatus?.enabled)return;
     if(this.projectSync)return this.projectSync;
     const g=this.generation,config=this.config,status=this.projectStatus;
-    const ready=()=>g===this.generation&&!this.installing&&!this.moving&&!this.jobs?.active.length&&
-      !this.data.tasks.some(t=>['running','starting'].includes(t.status))&&!this.data.devices.some(d=>d.busy);
+    const ready=()=>g===this.generation&&!this.installing&&!this.moving&&!this.editingTask&&!this.jobs?.active.length&&
+      !projectInUse(this.data,this.reader);
+    const defer=()=>{
+      Object.assign(status,{deferred:true,verified:false,retryAt:Date.now()+30000});
+      return false;
+    };
     if(!ready()){
-      if(force)throw Error('当前有任务或设备在使用，空闲后再同步。');
+      defer();this.notify();
+      if(force)throw Error('任务、派单或设备正忙，空闲后将自动同步。');
       return;
     }
-    status.busy=true;status.error='';this.notify();
+    Object.assign(status,{busy:true,error:'',deferred:false});this.notify();
     const run=async()=>{
       try{
         const result=await syncProject({home:this.home,config,git:this.env.git,publicKey:this.updateOptions.publicKey,
           version:this.updateOptions.version,force,guard:async()=>{
-            if(!ready()||(await readLocks(config.workspace)).length||existsSync(join(config.workspace,'outputs/runs/ios.lock'))||
-              !ready()||this.saving)return false;
+            // Startup can finish the download before the first task scan.
+            // Read persisted queue and resource state again immediately before writing.
+            if(this.reader)await this.readTasks(true);
+            if(!ready()||this.saving||(await readLocks(config.workspace)).length||existsSync(join(config.workspace,'outputs/runs/ios.lock'))||
+              !ready()||this.saving)return defer();
             this.applyingProject=true;
             return true;
           }});
         if(g!==this.generation)return;
         if(result.enabled){
-          if(result.changed?.length||force)this.changed=result.changed;
-          Object.assign(status,{revision:result.revision,total:result.total,starter:false,at:Date.now()});
-          if(this.jobs&&(!status.at||force||result.applied))this.jobs.tools=[];
+          this.changed=[...result.changed,...result.missing];
+          Object.assign(status,{revision:result.revision,total:result.total,starter:false,at:Date.now(),
+            commit:result.commit,files:result.files,verified:result.verified,conflicts:this.changed.length});
+          if(this.jobs&&result.applied){
+            this.jobs.tools=[];
+            status.catalogRevision=(status.catalogRevision||0)+1;
+          }
           if(result.applied&&g===this.generation)this.env=await detect(this.rt,config);
         }
       }catch(e){
+        status.verified=false;
         status.error=scrub(e.message||'',config).replace(/https?:\/\/\S+/g,'GitLab').slice(0,170);
         if(!/^[\u4e00-\u9fff]|^GitLab /.test(status.error))status.error='同步未完成，请检查 GitLab 访问权限与网络。';
       }finally{
@@ -258,6 +275,13 @@ export class Studio {
       return {...status};
     };
     this.projectSync=run();return this.projectSync;
+  }
+  async prepareWorkflow(config){
+    if(config.mode==='bundled'&&this.projectStatus?.enabled){
+      await Promise.all([this.pullProject(),this.team?.enabled?this.syncTeam(true):null]);
+    }
+    if(config!==this.config||this.saving||this.moving||this.installing||this.editingTask)throw Error('项目正在切换，请稍后再试。');
+    return workflowNotice(config,this.projectStatus,this.team?.snapshot());
   }
   async syncTeam(force=false){
     const team=this.team;
@@ -297,6 +321,11 @@ export class Studio {
       if(intake&&!this.installing){void this.syncTeam();this.rescan();}
       this.firstScan=false;
       Object.assign(this.data,result,{checkedAt:Date.now(),scanning:false,projectError:''});
+      const s=this.projectStatus;
+      if(s?.deferred&&!s.busy&&Date.now()>=s.retryAt&&!this.jobs?.active.length&&!projectInUse(this.data,reader)){
+        s.retryAt=Date.now()+30000;
+        void this.pullProject();
+      }
       this.notify();
     }).catch(e=>{if(reader===this.reader){this.data.scanning=false;this.data.projectError='无法读取全部项目记录，保留最近结果。'+scrub(e.message,this.config);this.notify();}});
     this.tasksPending=action;
@@ -419,6 +448,11 @@ export class Studio {
       migration:this.migration,modified:this.changed,projectStatus:this.projectStatus,team:this.team?.snapshot(),root:this.config?reposRoot(this.config):'',...data,tasks,trash:split.trash,taskError:this.shelf?.error,advisory:this.lastHint,jobs};
   }
   notify() {if(this.env)this.emit(this.snapshot());}
+  async openThread(id){
+    const link=threadUrl({source:'codex',id});
+    if(!link||!app.getApplicationNameForProtocol('codex://'))throw Error('未找到 Codex 桌面端。请先安装并登录。');
+    await shell.openExternal(link);
+  }
   async confirm(title,message,detail,yes='继续') {
     const {response}=await dialog.showMessageBox(this.win(),{type:'question',title:'Pico · '+title,message,
       detail,buttons:[yes,'取消'],cancelId:1,defaultId:1,noLink:true});
@@ -561,12 +595,33 @@ export class Studio {
       return {id:target};
     }finally{this.editingTask=false;this.notify();}
   }
+  async approveTool(tool,args,config){
+    if(!this.jobs.tools.includes(tool))throw Error('请重新加载项目工具。');
+    if(/knowledge|business_reference|chat_prd|test_report/.test(tool.name))await this.beforeAnalysis();
+    if(!tool.query)await this.confirm('调用项目工具','执行 '+tool.name+'？',
+      '这个工具可能执行测试、修改数据或向外部系统提交信息。请核对当前主体、环境、授权和参数。\n'+
+      scrub(JSON.stringify(args),config).slice(0,1500),'执行工具');
+    if(config!==this.config||this.saving||this.installing||this.moving||this.editingTask||!this.jobs.tools.includes(tool))
+      throw Error('项目或可用工具已变化，未执行。');
+  }
   async job(input) {
     if(this.editingTask||this.installing)throw Error('正在处理任务或准备更新，稍后再试。');
     const c=this.config;
-    if(this.applyingProject||this.projectStatus?.starter&&this.projectSync)await this.projectSync;
-    if(this.config!==c||this.applyingProject)throw Error('项目正在切换，请刷新后重试。');
+    const fresh=input.type==='run'||['codexTest','intake','codexProject'].includes(input.type)&&!input.taskId;
+    if(!fresh&&(this.applyingProject||this.projectStatus?.starter&&this.projectSync))await this.projectSync;
+    if(this.config!==c||this.applyingProject&&!fresh)throw Error('项目正在切换，请刷新后重试。');
     let data={type:input.type,taskId:input.taskId,query:input.query,caseId:input.caseId,platform:input.platform};
+    if(data.type==='codexProject'||data.type==='codexTool'){
+      const useTool=data.type==='codexTool';
+      const tool=useTool?this.jobs.tools.find(t=>t.name===input.tool):null;
+      if(useTool&&!tool)throw Error('请重新加载项目工具。');
+      if(useTool)this.jobs.checkTool(tool.name,{});
+      const workflow=useTool?null:await this.prepareWorkflow(c);
+      const prompt=useTool?toolPrompt(tool,data.query,c):projectPrompt({config:c,rt:this.rt,home:this.home,query:data.query,workflow});
+      if(this.applyingProject||this.saving||this.installing||c!==this.config)throw Error('项目正在切换，请稍后再试。');
+      return this.jobs.assist({bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,workflow,prompt,tool,
+        approve:(target,args)=>this.approveTool(target,args,c)});
+    }
     if(data.type==='codexReview'){
       const taskId=input.taskId,tool=input.tool;
       if(!((taskId&&!tool&&this.snapshot().tasks.some(t=>t.id===taskId))||
@@ -588,7 +643,19 @@ export class Studio {
       if(approvedProduction)await this.confirm('生产环境','在生产环境启动只读核对？','仅执行已授权的只读验证，不提交订单、支付或修改线上数据。','只读核对');
       if(c!==this.config||this.saving||this.installing||this.editingTask)throw Error('工作区正在切换。');
       const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
-      return this.jobs.prd({body,id,draftId,shelf:this.shelf,files,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+      // A resumed task keeps its own context. Only a fresh intake seeks a newer project.
+      const workflow=id?null:await this.prepareWorkflow(c);
+      return this.jobs.prd({body,id,draftId,shelf:this.shelf,files,workflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+        openThread:async threadId=>{
+          if(this.config!==c)throw Error('项目已切换。');
+          return this.openThread(threadId);
+        },
+        approveCodex:async({description,command,threadId,signal})=>{
+          if(this.config!==c||signal.aborted)return false;
+          await this.confirm('Codex 授权',command?'允许本次命令在沙箱外执行？':'允许本次文件变更？',
+            description+'\n\n项目 '+c.workspace+'\n会话 '+threadId,'仅允许一次');
+          return !signal.aborted&&this.config===c;
+        },
         sync:()=>this.beforeAnalysis(),
         prepareMini:async request=>prepareMini({...request,refresh:async()=>{
           const env=await detect(this.rt,c);
@@ -631,9 +698,14 @@ export class Studio {
       data.serial=this.deviceMap.get(input.device);
       data.device=input.device;data.version=now.version;
     }else if(data.type==='run') {
+      data.workflow=await this.prepareWorkflow(c);
+      const revision=this.projectStatus.catalogRevision;
       const row=(await this.reader.catalog()).find(x=>x.id===input.caseId);
       if(!row)throw new Error('找不到已登记用例。');
-      await this.confirm('个人运行','运行「'+row.name+'」及关联用例？','使用独立编号和当前授权配置，可能操作目标页面、设备或测试数据。正式提测请在原任务点「运行」，Pico 会自动串行派单。','开始运行');
+      await this.confirm('个人运行','运行「'+row.name+'」及关联用例？',
+        [data.workflow?.text,'使用独立编号和当前授权配置，可能操作目标页面、设备或测试数据。正式提测请在原任务点「运行」，Pico 会自动串行派单。'].filter(Boolean).join('\n\n'),'开始运行');
+      if(this.applyingProject||this.projectStatus.catalogRevision!==revision||this.saving||this.installing||this.moving)
+        throw Error('用例或工程正在变化，请重新核对后运行。');
     }else if(Object.hasOwn(services,data.type)) {
       const def=services[data.type];
       const details={service:'本地服务将读取已有队列，并可能按授权执行排队任务。',mcp:'允许本机客户端调用回归工具，可能包含写操作，仅在受信任的电脑上开启。',appium:'允许本机 MCP 客户端控制已授权设备。',ios:'请先在目标 iPhone 中开启 Web 检查器。'};
@@ -736,10 +808,18 @@ export class Studio {
       case 'task.pause':return this.manageTask('pause',data);
       case 'task.trash':return this.manageTask('trash',data);
       case 'task.restore':return this.manageTask('restore',data);
+      case 'prd.openThread':{
+        const tasks=this.snapshot().tasks;
+        if(!data.threadId||!data.taskId||!tasks.some(t=>t.id===data.taskId))throw Error('请选择当前需求下的会话。');
+        const rows=await taskConversations(c,tasks,this.reader.tasks,{threadId:data.threadId,taskId:data.taskId});
+        if(c!==this.config||!rows.some(r=>r.threadId===data.threadId&&r.taskId===data.taskId))
+          throw Error('会话不属于当前需求，请刷新后重试。');
+        await this.openThread(data.threadId);return true;
+      }
       case 'prd.chats':{
-        const rows=await projectChats(c,this.snapshot().tasks,data);
+        const rows=await taskConversations(c,this.snapshot().tasks,this.reader.tasks,data);
         if(c!==this.config)throw Error('项目已切换。');
-        return rows.map(row=>row.state==='running'&&!this.jobs.active.some(j=>j.threadId===row.threadId)?{...row,state:'stale'}:row);
+        return rows.map(row=>!row.external&&row.state==='running'&&!this.jobs.active.some(j=>j.threadId===row.threadId)?{...row,state:'stale'}:row);
       }
       case 'prd.pick':{
         const out=await dialog.showOpenDialog(this.win(),{title:'选择 PRD 或补充材料',properties:['openFile','multiSelections'],filters:fileFilters});
@@ -760,7 +840,18 @@ export class Studio {
       case 'detail':{
         const draft=this.shelf.drafts.find(t=>t.id===data.id);
         if(draft)return {task:draft,criteria:[],dispatches:[],history:[],runs:[],gaps:[],background:{state:'paused',at:draft.at,summary:'本次提测在登记前暂停。已保存原文和附件副本，继续时重新读取并登记。'}};
-        return {...this.reader.detail(data.id),background:await readRun(c,data.id)};
+        const detail=this.reader.detail(data.id),background=await readRun(c,data.id);
+        if(background&&detail.dispatches.some(item=>item.at>background.at))
+          background.historical=true;
+        return {...detail,background};
+      }
+      case 'knowledge.check':{
+        if(this.applyingProject||this.editingTask)throw Error('项目正在切换，请稍后再核对。');
+        const reader=this.reader,record=reader.tasks.get(data.id);
+        if(!record?.knowledgeRevision||this.snapshot().trash.some(t=>t.id===data.id))throw Error('请重新选择提测任务。');
+        const result=await inspectKnowledge({id:data.id,record,config:c,rt:this.rt});
+        if(c!==this.config||this.reader!==reader)throw Error('工作区已变化，请重新核对。');
+        return result;
       }
       case 'project.sync':return this.pullProject(true);
       case 'catalog':return this.reader.catalog();
@@ -772,9 +863,8 @@ export class Studio {
         if(this.applyingProject)await this.projectSync;
         const tool=this.jobs.tools.find(t=>t.name===data.name);
         if(!tool)throw new Error('请选择可用工具。');
-        if(/knowledge|business_reference|chat_prd|test_report/.test(data.name))await this.beforeAnalysis();
-        if(!tool.query)await this.confirm('调用项目工具','执行 '+tool.name+'？','这个工具可能执行测试、修改数据或向外部系统提交信息。请核对当前主体、环境、授权与 JSON 参数。\n'+scrub(JSON.stringify(data.args),c).slice(0,500),'执行工具');
-        if(c!==this.config)throw Error('项目已切换。');
+        this.jobs.checkTool(data.name,data.args);
+        await this.approveTool(tool,data.args,c);
         return this.jobs.invoke(data.name,data.args);
       }
       case 'team.list':return this.team.list(data.query);
@@ -810,6 +900,7 @@ export class Studio {
       case 'agent.route':{
         const target=hud.targets?.find(x=>x.id===data.id&&x.reachable!==false);
         if(!target)throw new Error('目标会话暂不可达。');
+        if(data.whitebox&&!/^claude(?:[ _-]?code)?(?:[ _-]cli)?$/i.test(target.client))throw Error('请先连接已授权的 Claude Code 会话。');
         if(typeof data.text!=='string')throw Error('请填写交接内容。');
         const message=scrub(data.text,c).trim(),prompt=viaAgentHud(target,message);
         await this.confirm('会话交接','通过 Codex 发给「'+target.name+'」？',

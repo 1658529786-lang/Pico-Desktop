@@ -122,10 +122,13 @@ export async function interfaceLogin({root,taskId,target,publicKey,fingerprint})
 }
 export function loginGuidance(scope){
   const subject=webLabel(scope?.subject);
-  if(!subject||!['qa','stage','product'].includes(scope?.environment))return '';
-  return '如涉及网页登录，仅使用本任务的'+subject+'、'+scope.environment+' 和指定后台的合法入口。'+
+  const scopeText=subject&&['qa','stage','product'].includes(scope?.environment)?
+    '如涉及网页登录，仅使用本任务的'+subject+'、'+scope.environment+' 和指定后台的合法入口。':
+    '如涉及网页登录，先核实任务主体、环境和指定后台。范围不明时不得猜测或尝试其他账号。';
+  return scopeText+
     '在本轮派单领取后，按项目授权优先使用 run_web_verification 或 web-check，由 Pico 本机匹配账号、加密登录并核对身份。'+
-    '网页登录入口使用本机独立的可见浏览器。已提交登录后必须核对实际主体、身份和菜单，不能将自动提交当成通过。不要读取任何凭据、缓存、环境文件或凭据库。账号未填、遇到滑块、统一授权或验证码时，请保留对应浏览器窗口，提示用户在原窗口完成登录，不要向用户索取密码、验证码或令牌。请沿原任务恢复，继续其他独立项。';
+    '先核对对应后台的有效登录态。已有授权则直接继续，避免重复登录。使用已登记的登录流程和本机独立的可见浏览器。必须核对实际主体、身份和菜单，不能将自动提交当成通过。不要读取任何凭据、缓存、环境文件或凭据库。'+
+    '只有确实需要本人协助时（缺少有效会话且无法自动登录、扫码、滑块、统一授权或验证码），保留或重新打开对应的授权窗口，立即明确提示用户在哪个主体、环境和后台完成哪一步。不要要求用户修改开关、复制指令或提供密码、验证码或令牌。授权后核对登录结果，沿原任务继续。等待期间继续其他独立项。';
 }
 
 // The immutable desktop validates both the registered destination and the

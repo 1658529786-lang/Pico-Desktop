@@ -7,11 +7,11 @@ import {listening} from './system.mjs';
 import {isId,iosPort} from '../shared/schema.mjs';
 import {mergeSelection,normalizeDevices,unionDevices} from './device-review.mjs';
 import {runPrd} from './qa-run.mjs';
+import {toolArguments,projectAction,isProjectQuery} from './project-assistant.mjs';
 import {codexEnvironment,ensureLogin,invokeCodex} from './codex-run.mjs';
 const guard=fileURLToPath(new URL('./stop-service.cjs',import.meta.url));
 const finalStates=new Set(['finished','failed','blocked','stopped','error','paused']);
 const json=s=>{try{return JSON.parse(s);}catch{return null;}};
-const safeTools=/^(?:get_|list_|read_|search_|preview_|plan_|draft_|check_knowledge|check_requirement_readiness|worker_dispatch_status|lookup_|resolve_web_target)/;
 export const services={
   service:{label:'提测服务',entry:'qa-service.mjs',port:18765},
   mcp:{label:'回归 MCP',entry:'regression-mcp.mjs',port:18766},
@@ -119,7 +119,7 @@ export class Jobs {
     if(this.active.some(j=>j.critical))throw Error('已有提测或本地操作正在运行，可从任务中心查看进度。');
     const controller=new AbortController();
     const job=await this.begin({type:input.registerOnly?'intake':'codexTest',label:input.registerOnly?'登记提测':'Codex 自动提测',
-      state:'running',critical:true,taskId:input.id||input.draftId,phase:input.id?'register':'prepare',step:'准备提测',started:Date.now()});
+      state:'running',critical:true,workflow:input.workflow,taskId:input.id||input.draftId,phase:input.id?'register':'prepare',step:'准备提测',started:Date.now()});
     let resolve;
     const control={controller,finished:new Promise(ok=>{resolve=ok;}),requested:false};
     const checkpoint=()=>{
@@ -234,7 +234,7 @@ export class Jobs {
     if(spec.daemon&&this.active.some(j=>j.type===input.type||j.port===spec.port))throw new Error('该服务或端口已由工作台占用。');
     const current = this.active.find(j=>j.type===input.type&&j.taskId===input.taskId&&input.taskId);
     if(current)return current.id;
-    const job=await this.begin({type:input.type,label:spec.label,taskId:input.taskId,critical:!!spec.critical,port:spec.port,daemon:!!spec.daemon,device:input.device,platform:input.type==='run'?input.platform:undefined});
+    const job=await this.begin({type:input.type,label:spec.label,taskId:input.taskId,workflow:input.workflow,critical:!!spec.critical,port:spec.port,daemon:!!spec.daemon,device:input.device,platform:input.type==='run'?input.platform:undefined});
     const execute=async()=>{
       const cwd=await validateProject(c.workspace);
       if(spec.port && await listening(spec.port))throw new Error('端口 '+spec.port+' 已被其他进程占用，未启动重复实例。');
@@ -243,9 +243,20 @@ export class Jobs {
       if(input.type==='mcp')env.REGRESSION_MCP_HTTP_PORT=String(spec.port);
       const node=runtimePaths(this.rt).node;
       const args=spec.entry?[...(input.type==='service'?['--require',guard]:[]),join(cwd,spec.entry),...spec.args]:spec.args;
-      const probe=input.type==='checkAndroid'||input.type==='checkIos';
+      const probe=input.type==='checkAndroid'||input.type==='checkIos',personal=input.type==='run';
       const child=spawn(spec.entry?node:env.HOSPITAL_IOS_INSPECTOR_PYTHON,args,
-        {cwd,env,windowsHide:true,stdio:input.type==='service'||probe?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe']});
+        {cwd,env,windowsHide:true,stdio:input.type==='service'||probe||personal?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe']});
+      if(personal)child.on('message',message=>{
+        if(!['manage','consumer'].includes(message?.system)||job.finished)return;
+        const target=message.system==='manage'?'海南 QA 运营后台':'海南 QA 消费医疗后台';
+        if(message.phase==='web-login'){
+          job.phase='web-login';job.step='等待本人授权';
+          job.note='请在刚打开的「'+target+'」窗口完成登录。授权后将自动核对账号和菜单。';
+        }else if(message.phase==='web-login-end'&&job.phase==='web-login'){
+          job.phase='web-check';job.step='核对后台会话';job.note='';
+        }else return;
+        this.change();
+      });
       if(probe)child.on('message',message=>{
         if(['helpers','settings','server','runner','session','window','release'].includes(message?.phase)){
           job.phase=message.phase;this.change();
@@ -280,6 +291,7 @@ export class Jobs {
       child.on('error',e=>{failure=e;});
       child.once('close',code=>{
         clean();
+        if(personal){job.step='';job.phase='done';job.note='';}
         if(job.stopping)return this.complete(job,'stopped','已停止由 Pico 启动的服务。');
         if(failure)return this.complete(job,'error','启动失败，请检查执行器和路径。');
         const value=json(out);
@@ -291,6 +303,45 @@ export class Jobs {
     };
     execute().catch(e=>this.complete(job,job.stopping?'stopped':'error',e.message));
     return job.id;
+  }
+  async assist({bin,prompt,tool,approve,workflow}){
+    const config=this.config,cwd=await validateProject(config.workspace);
+    if(config!==this.config||this.active.some(j=>j.type==='codexProject'||j.type==='codexTool'))
+      throw Error('项目已切换或有其他 Codex 项目操作正在执行。');
+    return this.external(tool?'codexTool':'codexProject',tool?'Codex · '+tool.name:'Codex 项目检查',async progress=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),300000);
+      const signal=controller.signal;
+      const options={bin,cwd,env:bin?codexEnvironment(this.rt,config,bin):{},config,signal,progress};
+      progress({workflow,step:'检查 Codex 登录'});
+      try{
+        await ensureLogin(options);
+        const step=tool?'整理工具参数':'核对本机项目';
+        progress({step,note:'正在调用 Codex CLI。'});
+        let observed=false,unexpected=false;
+        const output=await invokeCodex({...options,readOnly:true,prompt,
+          observe:item=>{
+            if(projectAction(item))observed=true;
+            if(tool&&['command_execution','mcp_tool_call','file_change','web_search'].includes(item.type))unexpected=true;
+          },progress:info=>progress({...info,step})});
+        signal.throwIfAborted();
+        if(!tool)return observed?{state:'finished',pid:null,output,step:'已完成本地核对',note:''}:
+          {state:'blocked',pid:null,step:'未取得可验证的操作结果',note:'',output:'Codex 未完成项目查询，请检查项目接入与读取权限。'};
+        if(unexpected)throw Error('参数准备阶段出现额外操作，已停止调用。');
+        const args=toolArguments(output,tool,config);
+        if(!tool.query&&JSON.stringify(args).length>1500)throw Error('操作参数超出完整确认范围，请缩小本次目标。未执行。');
+        clearTimeout(timer);
+        this.checkTool(tool.name,args);
+        progress({pid:null,step:tool.query?'核对查询范围':'等待确认本次操作',note:''});
+        await approve(tool,args);
+        if(this.config!==config||!this.tools.includes(tool)||this.draining)throw Error('工具或项目已切换，未执行。');
+        progress({step:'调用项目工具',note:tool.name});
+        const result=await this.executeTool(tool.name,args,progress);
+        return {...result,pid:null,step:result.state==='finished'?'工具已执行':'核对工具结果',note:''};
+      }catch(e){
+        return {state:e.message==='已取消'?'stopped':'blocked',pid:null,step:'本次操作已停止',note:'',
+          output:signal.aborted?'Codex 等待超时。':e.message};
+      }finally{clearTimeout(timer);}
+    });
   }
   async consult({bin,prompt,target,message}){
     const config=this.config,cwd=await validateProject(config.workspace);
@@ -366,19 +417,25 @@ export class Jobs {
   }
   async catalog() {
     this.tools=await this.mcp(async client=>(await client.listTools()).tools.map(t=>({name:t.name,description:t.description,schema:t.inputSchema,
-      query:safeTools.test(t.name)})));
+      query:isProjectQuery(t.name)})));
     return this.tools;
   }
-  async invoke(name,args) {
+  checkTool(name,args) {
     if(!this.tools.some(t=>t.name===name)||!args||Object.getPrototypeOf(args)!==Object.prototype||JSON.stringify(args).length>2e6)throw new Error('请先加载项目工具并填写有效的 JSON 对象。');
     if(/^(?:claim|run|finish|progress|stop)_.*dispatch|^worker_dispatch_(?:claim|run|progress|stop|finish)/.test(name))throw new Error('请在已分配的独立执行聊天中操作，以便保留接单身份。');
     if(/^chat-prd-/.test(args.taskId||'')&&/^(?:run_requirement|run_pending_requirement|enqueue_|submit_requirement|resume_)/.test(name))throw new Error('聊天提测须沿原任务串行派单。');
-    return this.external('tool',name,async progress=>this.mcp(async (client,t)=>{
+  }
+  async invoke(name,args){
+    this.checkTool(name,args);
+    return this.external('tool',name,progress=>this.executeTool(name,args,progress));
+  }
+  async executeTool(name,args,progress){
+    return this.mcp(async (client,t)=>{
       progress({pid:t.pid});
       const reply=await client.callTool({name,arguments:args},undefined,{timeout:600000});
       const text=reply.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
       const data=json(text);
       return {state:reply.isError?'error':data?.status==='BLOCKED'?'blocked':data?.status==='FAIL'?'failed':'finished',output:data?stringify(data):text};
-    }));
+    });
   }
 }

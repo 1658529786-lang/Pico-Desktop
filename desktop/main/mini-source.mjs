@@ -63,6 +63,24 @@ export async function checkMiniSource(dir,profile){
   }
   return true;
 }
+// WeChat DevTools may rewrite project.config.json with Windows line endings
+// as soon as a project is opened. Never reset a checkout or accept JSON edits.
+async function reusableTree({dir,changes,managed,git,signal,run=gitRun}){
+  const rows=changes.split(/\r?\n/).filter(s=>s&&s!=='?? project.private.config.json');
+  if(!rows.length)return true;
+  if(!managed||rows.length!==1||!/^ ?M project\.config\.json$/.test(rows[0]))return false;
+  const file='project.config.json',path=join(dir,file),info=await lstat(path);
+  if(!info.isFile()||info.nlink!==1||info.size>2*1024*1024||relative(path,await realpath(path)))return false;
+  const query=(args,raw=false)=>run(git,args,{cwd:dir,signal,raw,timeout:18000});
+  const [staged,summary,original,current]=await Promise.all([
+    query(['diff','--no-ext-diff','--cached','--name-only','HEAD','--',file]),
+    query(['diff','--no-ext-diff','--summary','HEAD','--',file]),
+    query(['show','HEAD:'+file],true),readFile(path)
+  ]);
+  if(staged||summary||!Buffer.isBuffer(original)||original.length>2*1024*1024)return false;
+  const lf=bytes=>bytes.toString('latin1').replaceAll('\r\n','\n');
+  return lf(original)===lf(current);
+}
 export async function miniCheckout({home,config,profile,git,signal,progress=()=>{},run=gitRun,fresh=false}){
   const token=config.enabled.includes('gitlab')&&config.values.GITLAB_PAT;
   const branch=profile.branch,ref='refs/heads/'+branch;
@@ -86,7 +104,7 @@ export async function miniCheckout({home,config,profile,git,signal,progress=()=>
       const [head,tracking,changes,current]=await Promise.all([get('rev-parse','HEAD'),get('rev-parse','refs/remotes/origin/'+branch),
         get('status','--porcelain','--untracked-files=normal'),get('branch','--show-current')]);
       if(!/^[0-9a-f]{40}$/.test(head)||head!==tracking||expect&&head!==expect||current!==branch||
-        changes.split(/\r?\n/).some(line=>line&&line!=='?? project.private.config.json'))return;
+        !await reusableTree({dir,changes,managed:inside(folder,dir),git,signal,run}))return;
       await checkMiniSource(dir,profile);
       return {dir,commit:head,branch,checked:!!expect};
     }catch{signal?.throwIfAborted();}
@@ -131,6 +149,6 @@ export async function cleanMiniCheckout(source,git,signal){
     const [commit,changes,url,root]=await Promise.all([ask('rev-parse','HEAD'),ask('status','--porcelain','--untracked-files=normal'),
       ask('remote','get-url','origin'),ask('rev-parse','--show-toplevel')]);
     return !relative(dir,root)&&url===origin&&commit===source.commit&&
-      !changes.split(/\r?\n/).some(line=>line&&line!=='?? project.private.config.json');
+      await reusableTree({dir,changes,managed:true,git,signal});
   }catch{signal.throwIfAborted();return false;}
 }

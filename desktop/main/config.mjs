@@ -39,7 +39,7 @@ $d=[Security.Cryptography.ProtectedData]::${action}($b,[Text.Encoding]::UTF8.Get
 [Console]::Out.Write([Convert]::ToBase64String($d))`;
   return new Promise((accept,reject)=>{
     const child = execFile(powershell,['-NoLogo','-NonInteractive','-NoProfile','-Command',script],{windowsHide:true,timeout:15000,maxBuffer:16*1024**2},
-      (err,out)=> err || !out.trim() ? reject(new Error('Windows 无法保护或读取个人配置。请使用保存设置时的 Windows 账户。')) : accept(Buffer.from(out.trim(),'base64')));
+      (err,out)=> err || !out.trim() ? reject(new Error('当前进程无法使用 Windows 加密配置。请在 Pico 中复查账户和项目授权，原设置已保留。')) : accept(Buffer.from(out.trim(),'base64')));
     child.stdin.on('error',()=>{});
     child.stdin.end(bytes.toString('base64'));
   });
@@ -61,7 +61,12 @@ export async function loadConfig(home) {
   // staging password. Keep its old pairing limited to staging only.
   if(secrets[legacyLogin[1]]&&!secrets[legacyLogin[2]]&&secrets.AUTOMATED_TEST_TOKEN_USERNAME)
     secrets[legacyLogin[2]]=secrets.AUTOMATED_TEST_TOKEN_USERNAME;
-  return personal({...defaults, ...doc.options, values:{...doc.options.values,...secrets}},home);
+  const values={...doc.options.values,...secrets};
+  // Legacy interactive overrides would skip the normal session lookup. Discard
+  // them in memory on load. The next regular save drops them from the file.
+  delete values.HOSPITAL_HN_QA_MANAGE_INTERACTIVE;
+  delete values.HOSPITAL_HN_QA_CONSUMER_INTERACTIVE;
+  return personal({...defaults,...doc.options,values},home);
 }
 // Preserve encrypted settings verbatim before changing any persisted paths.
 export async function backupSettings(home){
@@ -288,10 +293,11 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
     const managedIde=join(config.personalDir,'本地数据','wechat',wechatVersion);
     if(!isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR)&&isPinnedIde(managedIde))env.QA_WECHAT_DEVTOOLS_DIR=managedIde;
     if(!kind||['agent','mcp','service'].includes(kind))env.PICO_LOGIN_MODULE=new URL('./web-login.mjs',import.meta.url).href;
-    if(existsSync(join(config.personalDir,'.pico-data.json'))){
-      env.PICO_LOCAL_STORE=join(config.personalDir,'本地数据');
+    // Do not let the default installation attach to a standalone Codex QA
+    // browser. The managed browser location is independent of the drive choice.
+    env.PICO_LOCAL_STORE=join(config.personalDir,'本地数据');
+    if(existsSync(join(config.personalDir,'.pico-data.json')))
       env.TEST_DATA_POOL_DIR ||= join(env.PICO_LOCAL_STORE,'test-data');
-    }
   }
   if(kind==='ios'&&env.TEST_IPHONE_UDID)env.PYMOBILEDEVICE3_UDID=env.TEST_IPHONE_UDID;
   if(config.personalDir&&config.syncNotes&&config.enabled.includes('gitlab')&&config.values.GITLAB_PAT){

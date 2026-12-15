@@ -78,6 +78,10 @@ export function taskView({id,requirement,report,dispatches=[],runs=[],service,at
   if(service && (live(service.status)||(!active&&(service.at>=at || !requirement)))) {
     status=service.status;step=service.step;
   }
+  if(!active&&!live(status)&&status!=='failed'&&status!=='passed'&&q.items[0]?.stopped&&
+    !latest.some(r=>r.at>q.items[0].at)){
+    status='stopped';step=q.items[0].step||'已停止，保留原任务和证据';
+  }
   if(!step && verdict)step='已生成本地报告';
   if(issue&&!active && status!=='failed')status='stale';
   return {id,title:text(requirement?.title)||text(/^- 需求 (.+)$/m.exec(report)?.[1])||id,
@@ -124,6 +128,30 @@ export class ProjectReader {
     this.cache.set(path,row);
     return row;
   }
+  // Intake is immutable. Later clarification records live next to it and must
+  // be combined for display without rewriting the original or its cached value.
+  async effectiveIntake(folder,id,record){
+    const base=record?.value,gaps=list(base?.intakeGaps);
+    if(!gaps.length||base.picoStarter===1)return base;
+    const entries=await io(gaps,async gap=>{
+      if(typeof gap?.id!=='string'||!gap.id)return null;
+      const key=hash(gap.id.toLowerCase());
+      const row=(await this.file(join(folder,'gap-'+key+'.json')))?.value;
+      if(!row)return null;
+      if(row.schemaVersion!==1||row.taskId!==id||row.gapId!==gap.id||!Array.isArray(row.criteria)||
+        (row.criteria.length?Object.hasOwn(row,'contextFor'):!id.startsWith('chat-prd-')||!isId(row.contextFor))||
+        row.criteria.some((c,i)=>c?.id!=='resolved-'+key+'-'+(i+1)||typeof c.text!=='string'||!c.text.trim()))
+        throw Error('验收项澄清记录不匹配。');
+      return row;
+    },4);
+    const solved=entries.filter(Boolean);
+    if(!solved.length)return base;
+    const criteria=[...list(base.criteria),...solved.flatMap(r=>r.criteria)];
+    const ids=new Set(criteria.map(c=>c.id));
+    if(ids.size!==criteria.length||solved.some(r=>r.contextFor&&!ids.has(r.contextFor)))
+      throw Error('验收项关联存在重复或缺失。');
+    return {...base,criteria,intakeGaps:gaps.filter((_,i)=>!entries[i])};
+  }
   async dispatch(dir,id,attempt) {
     const base=join(dir,'dispatches',id,'attempt-'+attempt);
     const state=(await this.file(join(base,'state.json')))?.value;
@@ -143,7 +171,9 @@ export class ProjectReader {
     const desc=finished?result?.summary:state.progress?.step||state.activeRun?.caseId;
     return {id,attempt,state:state.state,status,at,step:scrub(text(desc)||labels[status]||'等待更新',this.config),
       note:scrub(text(state.progress?.note),this.config),channel:text(packet?.scope?.channel),role:text(packet?.worker?.role),
-      started:time(state.startedAt),pid:state.activeRun?.pid,hasReceipt,chatId:/^[\da-f-]{36}$/i.test(state.chatId)?state.chatId:'',
+      started:time(state.startedAt),pid:state.activeRun?.pid,hasReceipt,stopped:result?.stopped===true,
+      chatId:/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(state.chatId)&&packet?.taskId===state.taskId&&
+        packet.dispatchId===id&&packet.attempt===attempt&&state.packetDigest===hash(JSON.stringify(packet))?state.chatId:'',
       checks:list(packet?.checks).map(c=>c.criterionId).filter(isId),
       resources:list(state.requiredResources).map(x=>text(x).split(/[:/@]/)[0]).slice(0,8),
       reportedDone:list(state.progress?.completedCriterionIds).length,reportedPending:list(state.progress?.pendingCriterionIds).length};
@@ -188,6 +218,18 @@ export class ProjectReader {
           if(requirement?.value?.taskId&&requirement.value.taskId!==id)throw new Error('标识不匹配。');
           item.requirement=requirement?.value;
           item.report=report?.value;
+          if(item.requirement){
+            item.requirement=await this.effectiveIntake(folder,id,requirement).catch(()=>{
+              item.issue='验收项澄清记录暂不可读，已保留原文';
+              return requirement.value;
+            });
+            if(item.requirement.picoStarter!==1){
+              const stamp=async name=>lstat(join(folder,name)).then(s=>s.isFile()?s.mtimeMs+'-'+s.size:'invalid',
+                e=>e.code==='ENOENT'?'absent':'unreadable');
+              const [receipt,findings]=await Promise.all([stamp('knowledge-receipt.md'),stamp('findings.md')]);
+              item.knowledgeRevision=[receipt,findings,report?.at,requirement.at].join('/');
+            }
+          }
           if(/^chat-prd-[a-f0-9]{64}$/.test(id)){
             const choices=await this.file(join(folder,deviceFile),true,32768).catch(()=>null);
             item.selection=savedSelection(choices?.value,id,item.requirement?.scope);
@@ -200,9 +242,12 @@ export class ProjectReader {
             const attempts=(await folders(join(folder,'dispatches',d))).map(s=>Number(/^attempt-(\d+)$/.exec(s)?.[1])).filter(n=>n>0);
             return io(attempts,n=>this.dispatch(folder,d,n).catch(()=>{item.issue='部分派单记录暂不可读';return null;}));
           },4)).flat().filter(Boolean).sort(byTime);
+          item.at=Math.max(item.at,item.dispatches[0]?.at||0);
         } catch {item.issue='任务记录正在写入或格式异常，请稍后刷新。';}
       }
       const view=taskView(item);
+      if(item.knowledgeRevision)view.knowledgeRevision=item.knowledgeRevision;
+      if(item.requirement?.picoStarter===1)view.starter=true;
       if(item.selection?.adjusted){
         view.autoNeeds=view.needs;
         view.needs=mergeSelection(item.selection,view.needs);

@@ -42,18 +42,20 @@ export function Cases(){
   const {state:s,open,act,go}=useApp(),[q,set]=useState(''),[ch,scope]=useState(''),[offset,page]=useState(0);
   const sync=s.projectStatus||{};
   const req=useRequest(()=>api('catalog'),[s.config.workspace,sync.at]);
+  const problem=sync.deferred||sync.error||sync.conflicts>0;
   const list=req.data||[],all=[...new Set(list.flatMap(r=>r.channels))];
   const rows=list.filter(r=>(!ch||r.channels.includes(ch))&&contains(q,r.id,r.name,r.subject,r.executor,...r.areas,...r.channels.map(channel)));
   useEffect(()=>page(0),[ch,q]);
   return <Page title="用例库" extra={<><Btn icon={FolderOpen} onClick={()=>act('open',{kind:'cases'})}>用例目录</Btn><Btn icon={RefreshCw} busy={req.busy} onClick={req.reload}>刷新用例</Btn></>}>
     {s.config.mode==='bundled'&&<Card className="tight">
       <div className="row filter-row inside">
-        <div className={cn('avatar',sync.error?'amber':sync.enabled?'mint':'dim')}><ShieldCheck size={18}/></div>
-        <div className="grow"><strong>{sync.busy?'正在同步团队用例':sync.error?'同步未完成，已保留本地文件':sync.revision?'团队用例 · 修订 '+sync.revision:sync.enabled?'团队项目':'团队用例保存在私有 GitLab'}</strong>
-          <div className="sub selectable">{sync.error||(
-            sync.busy?'正在核对团队签名和项目文件':sync.enabled?
-            (sync.revision?('已核验 '+sync.total+' 条用例'+(sync.at?' · '+fmtTime(sync.at,true):'')):'空闲时自动检查团队版本')
+        <div className={cn('avatar',problem?'amber':sync.verified?'mint':'dim')}><ShieldCheck size={18}/></div>
+        <div className="grow"><strong>{sync.busy?'正在同步团队用例':sync.deferred?'使用本地版本 · 等待空闲':sync.error?'同步未完成，已保留本地文件':sync.conflicts?'有 '+sync.conflicts+' 个文件与团队版不同':sync.revision?'团队用例 · 修订 '+sync.revision:sync.enabled?'团队项目':'团队用例保存在私有 GitLab'}</strong>
+          <div className="sub selectable" role="status">{sync.busy?'正在核对签名、Skill、规则与脚本':sync.deferred?'为保护已登记的派单，空闲后将自动重试。':sync.error||
+            (sync.conflicts?'已保留本机修改。请在测试工作区查看文件列表。':sync.enabled?
+            (sync.verified?'已核验 '+sync.total+' 条用例 · 共 '+sync.files+' 个工程文件 · '+fmtTime(sync.at,true):'启动及新建提测时自动核对流程')
             :list.length?'当前使用本地副本，连接后可获取团队更新。':'使用个人令牌同步团队项目。未连接时仍可新建提测。')}</div></div>
+        {!!sync.conflicts&&<Btn small onClick={()=>go('settings',{tab:'workspace'})}>查看文件</Btn>}
         {sync.enabled?<Btn small icon={RefreshCw} busy={sync.busy} onClick={()=>act('project.sync')}>同步用例</Btn>:
           <Btn small primary icon={Plug} onClick={()=>go('settings',{tab:'gitlab'})}>连接 GitLab</Btn>}
       </div>
@@ -91,17 +93,23 @@ function QuickTools(){
   const {state:s,go,open,act,job}=useApp();
   const [q,set]=useState('');
   const team=s.team?.enabled;
+  const [goal,describe]=useState(''),[pending,wait]=useState(false);
+  const check=async()=>{
+    if(pending)return;
+    wait(true);
+    try{await job({type:'codexProject',query:goal.trim()});}finally{wait(false);}
+  };
   return <div className="two quick-tools"><Card><CardTitle icon={BookOpen} more={team?'团队知识库':'知识目录'} onMore={()=>team?go('team'):act('open',{kind:'knowledge'})}>业务知识</CardTitle>
     <div className="row"><div className="searchbox grow"><Search size={15}/><input aria-label="检索知识" placeholder="输入业务对象、角色或动作" value={q} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&q.trim()&&!e.nativeEvent.isComposing)job({type:'search',query:q});}}/></div><Btn small disabled={!q.trim()} onClick={()=>job({type:'search',query:q})}>检索</Btn></div>
     <p>{team?(s.team.head?'同时检索团队笔记和项目经验，团队版本 '+s.team.head.slice(0,8)+'。':'团队库尚未完成首次同步，可先检索项目内的业务知识。'):'检索项目内的业务知识和已登记经验。可在团队知识库连接 GitLab。'}</p></Card>
-    <Card><CardTitle icon={SquareTerminal} more="服务管理" onMore={()=>go('system',{tab:'services'})}>项目入口</CardTitle>
-      <div className="row wrap"><Btn small icon={BookMarked} onClick={()=>act('open',{kind:'manual'})}>项目手册</Btn><Btn small icon={FolderOpen} onClick={()=>act('open',{kind:'skills'})}>Skills</Btn>
-      {s.link?.cli&&<CopyBtn text={s.link.cli} label="复制 CLI 入口"/>}</div>
-      <p>在 PowerShell 粘贴 CLI 入口并追加项目子命令，使用随包的运行环境。</p></Card></div>;
+    <Card><CardTitle icon={SquareTerminal} more="服务管理" onMore={()=>go('system',{tab:'services'})}>Codex 项目助手</CardTitle>
+      <div className="row"><div className="searchbox grow"><SquareTerminal size={15}/><input aria-label="项目检查目标" placeholder="检查 Skill 和流程版本" value={goal} maxLength={1800} onChange={e=>describe(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)void check();}}/></div>
+        <Btn small busy={pending} onClick={check}>检查</Btn></div>
+      <div className="row wrap"><small className="sub grow">Codex CLI 后台只读检查</small><button className="link" onClick={()=>act('open',{kind:'manual'})}>项目手册</button><button className="link" onClick={()=>act('open',{kind:'skills'})}>Skills</button></div></Card></div>;
 }
 export function Tools(){
   const {state:s,open}=useApp();
-  const req=useRequest(()=>api('tools'),[s.config.workspace]);
+  const req=useRequest(()=>api('tools'),[s.config.workspace,s.projectStatus?.catalogRevision]);
   const [q,set]=useState(''),[filter,choose]=useState('all'),[offset,page]=useState(0);
   const rows=(req.data||[]).filter(r=>(filter==='all'||r.query===(filter==='read'))&&contains(q,r.name,r.description));
   useEffect(()=>page(0),[q,filter]);
@@ -121,11 +129,18 @@ export function ToolView({tool:t}){
     const field=fields[k]||{};return [k,field.default??field.enum?.[0]??({boolean:false,object:{},array:[],integer:0,number:0})[field.type]??''];
   }));
   const [args,write]=useState(JSON.stringify(initial,null,2)),[busy,wait]=useState(false),[error,explain]=useState('');
+  const [mode,choose]=useState('goal'),[goal,describe]=useState('');
+  const assist=mode==='goal'&&!!goal.trim(),needs=(t.schema.required||[]).length>0;
   const run=async()=>{
+    if(busy)return;
     explain('');wait(true);
     try{
+      if(assist){
+        const id=await api('job',{type:'codexTool',tool:t.name,query:goal.trim()});
+        open('job',{id});return;
+      }
       let payload;
-      try{payload=JSON.parse(args);}catch{throw new Error('请使用有效的 JSON 对象。');}
+      try{payload=mode==='goal'?{}:JSON.parse(args);}catch{throw new Error('请使用有效的 JSON 对象。');}
       if(!payload||Array.isArray(payload)||typeof payload!=='object')throw new Error('参数需要是 JSON 对象。');
       const missing=(t.schema.required||[]).filter(k=>payload[k]==null||payload[k]==='');
       if(missing.length)throw new Error('请补充 '+missing.join('、'));
@@ -134,11 +149,14 @@ export function ToolView({tool:t}){
   };
   return <Modal icon={Braces} title={t.name} width={700} footer={<>
     <Btn ghost icon={SquareTerminal} onClick={()=>job({type:'codexReview',tool:t.name})}>让 Codex 说明</Btn>
-    <div className="spacer"/><Btn primary icon={Play} busy={busy} onClick={run}>{t.query?'查询':'检查并执行'}</Btn></>}>
+    <div className="spacer"/><Btn primary icon={Play} busy={busy} disabled={mode==='goal'&&needs&&!assist} onClick={run}>{assist?'用 Codex 运行':t.query?'查询':'检查并执行'}</Btn></>}>
     <p className="selectable">{t.description}</p>
     {!t.query&&<Note kind="amber">可能执行测试或修改数据。请核对原任务、执行角色和授权，独立接单操作请在指定聊天内完成。</Note>}
     <details className="disclosure"><summary><ChevronRight size={14}/>参数定义 <span className="sub">{Object.keys(fields).length} 项</span></summary><TextResult text={JSON.stringify(t.schema,null,2)}/></details>
-    <Field label="JSON 参数" info={<small>仅保留在当前窗口</small>}><textarea rows="8" className="mono" aria-label="JSON 参数" value={args} onChange={e=>write(e.target.value)} spellCheck={false}/></Field>
+    <Tabs aria="填写方式" value={mode} onChange={choose} options={[['goal','描述目标'],['manual','高级参数']]}/>
+    {mode==='goal'?<Field label="想完成什么" info={<small>{needs?'由 Codex 准备参数':'可留空，直接使用默认参数'}</small>}>
+      <textarea rows="4" aria-label="工具操作目标" value={goal} maxLength={1800} placeholder="说明对象和范围，避免填写账号、密码等敏感信息。" onChange={e=>describe(e.target.value)}/></Field>:
+      <Field label="JSON 参数" info={<small>仅保留在当前窗口</small>}><textarea rows="8" className="mono" aria-label="JSON 参数" value={args} onChange={e=>write(e.target.value)} spellCheck={false}/></Field>}
     {error&&<Note kind="coral">{error}</Note>}
   </Modal>;
 }

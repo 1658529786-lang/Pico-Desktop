@@ -1,6 +1,6 @@
 import React,{useState,useEffect,useRef} from 'react';
 import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Boxes,Braces,Check,CheckCircle2,ChevronDown,ChevronRight,Circle,CircleAlert,Code2,Cpu,Database,Download,ExternalLink,Eye,EyeOff,FileCode2,Folder,FolderOpen,GitBranch,GitFork,Globe,HardDrive,Info,KeyRound,Layers,LockKeyhole,Monitor,PackageCheck,PanelTop,Plus,RefreshCw,Save,Scan,Server,Settings2,ShieldCheck,Smartphone,Sparkles,SquareTerminal,Trash2,Wifi,Zap} from 'lucide-react';
-import {AppLogo,api,win,cn,useApp,Btn,Card,CardTitle,Page,Dot,Empty,Field,Toggle,Select,Tabs,Note,Provider,Spinner,CopyBtn,TextResult,LabelValue} from './core.jsx';
+import {AppLogo,AppVersion,api,win,cn,useApp,Btn,Card,CardTitle,Page,Dot,Empty,Field,Toggle,Select,Tabs,Note,Provider,Spinner,CopyBtn,TextResult,LabelValue} from './core.jsx';
 import {modules,fields,groups} from '../shared/schema.mjs';
 import {SoftwareUpdates} from './updates.jsx';
 import {WebAccounts} from './web-accounts.jsx';
@@ -206,7 +206,7 @@ export function Welcome(){
   };
   return <div className="welcome">
     <aside className="welcome-side">
-      <div className="welcome-brand"><AppLogo size={34}/><span>Pico</span></div>
+      <div className="welcome-brand"><AppLogo size={34}/><span>Pico</span><AppVersion/></div>
       <div className="welcome-preview"><div className="preview-grid"/><div className="preview-pill"><AppLogo size={21}/><div className="preview-ring"><Check size={12}/></div><span className="mint">就绪</span><i/><Smartphone className="blue" size={16}/><Cpu className="violet" size={17}/><Provider id="codex" size={16}/></div>
       <div className="preview-card">{[['mint',76],['blue',47],['violet',64]].map(([kind,w])=><div className={cn('row',kind)} key={kind}><Dot kind={kind}/><i style={{width:w+'%'}}/><b/></div>)}</div></div>
       <ol>{steps.map(([Icon,title,detail])=><li className="complete" key={title}><div><Icon size={15}/></div><span><b>{title}</b><small>{detail}</small></span></li>)}</ol>
@@ -265,7 +265,7 @@ export function Settings({route}){
         {!!state.migration.adjusted.length&&<>已适配当前电脑的{state.migration.adjusted.join('、')}。<button className="link" onClick={()=>act('codex.backup')}>查看备份</button></>}
         {!!state.migration.missing.length&&<>请重新选择本机位置 · {state.migration.missing.join('、')}</>}
       </div></Note>}
-      {state.modified.length>0&&tab==='workspace'&&<Note kind="amber">升级时保留了 {state.modified.length} 个本地文件。{state.modified.join('、')}</Note>}
+      {state.modified.length>0&&tab==='workspace'&&<Note kind="amber">有 {state.modified.length} 个文件与团队或内置版本不同，已保留本机内容。{state.modified.join('、')}</Note>}
       {tab==='general'&&<div className="row about"><AppLogo size={21}/><strong>Pico</strong><span>{state.updates.version} · Windows x64</span><button className="link" onClick={()=>select('updates')}>软件更新 <ChevronRight size={13}/></button><div className="spacer"/><button className="link" onClick={()=>open('guide')}>使用指南</button><button className="link" onClick={()=>act('open',{kind:'rt'})}>第三方声明<ArrowUpRight size={13}/></button></div>}
       </div>
     </div>

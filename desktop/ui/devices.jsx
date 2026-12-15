@@ -245,6 +245,6 @@ function DeviceSelection({job}){
     </div>
     {!items.length?<Note>当前需求未识别出专用终端。可以继续分析，后续发现新设备需求时会再提示。</Note>:
       warnings.length?<Note kind="amber">有 {warnings.length} 类终端需要留意，仍可继续。Pico 会先执行具备条件的任务，记录受阻原因。</Note>:
-      <div className="row sub"><Check size={15} className="mint"/>终端已就绪。确认后，Pico 将在后台自动分发任务。</div>}
+      <div className="row sub"><Check size={15} className="mint"/>终端已就绪。确认后，Pico 将在 Codex 对应需求分组中派发任务。</div>}
   </Modal>;
 }

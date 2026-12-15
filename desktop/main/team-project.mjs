@@ -1,6 +1,6 @@
 import {createPublicKey,verify} from 'node:crypto';
 import {join,dirname,relative} from 'node:path';
-import {lstat,mkdir,realpath,mkdtempDisposable,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,realpath,mkdtempDisposable,writeFile,readFile} from 'node:fs/promises';
 import {hash,readJson,provision} from './config.mjs';
 import {TeamRemote} from './team-remote.mjs';
 import {teamProject,teamUrl} from './note-policy.mjs';
@@ -14,10 +14,10 @@ export const projectEntry=path=>safeEntry(path)&&/^(?:\.gitignore|(?:agent|qa-se
   !/(?:^|\/)(?:\.|tmp\/|node_modules\/|outputs?\/|external\/)/i.test(path.replace(/^\.gitignore$/,'ignore'));
 const invalid=()=>{throw Error('团队测试项目校验失败。已保留本地用例和脚本。');};
 const oid=id=>typeof id==='string'&&/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(id);
-export function verifyProject(entries,publicKey){
+function signedIndex(record,publicKey){
   let signature,payload,meta;
   try{
-    ({signature,payload}=JSON.parse(entries.get(receipt).toString('utf8')));
+    ({signature,payload}=JSON.parse(record));
     if(typeof payload!=='string'||!/^[-\w]{86}$/.test(signature))invalid();
     const key=createPublicKey({key:Buffer.from(publicKey,'base64'),type:'spki',format:'der'});
     const bytes=Buffer.from(signature,'base64url');
@@ -26,15 +26,50 @@ export function verifyProject(entries,publicKey){
   }catch{invalid();}
   if(!meta||meta.format!==1||!Number.isSafeInteger(meta.revision)||meta.revision<1||
      !meta.files||!meta.files['agent.mjs']||!meta.files['work/chat-prd.mjs']||!meta.files['AGENTS.md']||
-     !Object.keys(meta.files).some(s=>s.startsWith('cases/'))||entries.size!==Object.keys(meta.files).length+1)invalid();
+     !Object.keys(meta.files).some(s=>s.startsWith('cases/'))||Object.keys(meta.files).length>=6000)invalid();
   const names=new Set();
   for(const [path,expected] of Object.entries(meta.files)){
-    const data=entries.get(path),lower=path.toLowerCase().normalize('NFC');
-    if(!projectEntry(path)||names.has(lower)||!Buffer.isBuffer(data)||data.length>2_000_000||hash(data)!==expected)invalid();
+    const lower=path.toLowerCase().normalize('NFC');
+    if(!projectEntry(path)||names.has(lower)||typeof expected!=='string'||!/^[0-9a-f]{64}$/.test(expected))invalid();
     names.add(lower);
   }
   addLocations(Object.keys(meta.files).map(path=>({path})));
   return meta;
+}
+export function verifyProject(entries,publicKey){
+  const meta=signedIndex(entries.get(receipt)?.toString('utf8'),publicKey);
+  if(entries.size!==Object.keys(meta.files).length+1)invalid();
+  for(const [path,expected] of Object.entries(meta.files)){
+    const data=entries.get(path);
+    if(!Buffer.isBuffer(data)||data.length>2_000_000||hash(data)!==expected)invalid();
+  }
+  return meta;
+}
+// A matching Git head alone doesn't prove that the user accepted all files.
+// Audit against the signed target, not the per-file local merge base.
+async function audit(root,meta,head,bases){
+  let reconcile=false;
+  const paths=Object.keys(meta.files).sort(),changed=[],missing=[];
+  const base=await realpath(root);
+  if(relative(root,base)!=='')throw Error('请核对内置工程的实际目录。');
+  for(let i=0;i<paths.length;i+=12)await Promise.all(paths.slice(i,i+12).map(async name=>{
+    const file=join(root,name);
+    try{
+      const info=await lstat(file);
+      if(!info.isFile()||info.size>2_000_000||relative(base,await realpath(file))!==relative(root,file)){
+        changed.push(name);return;
+      }
+      const actual=hash(await readFile(file)),expected=meta.files[name];
+      if(actual!==expected)changed.push(name);
+      // When a conflict is resolved by restoring either clean version, refresh
+      // the merge base too. Otherwise the old version stays pinned indefinitely.
+      if(bases&&bases[name]!==expected&&(actual===expected||actual===bases[name]))reconcile=true;
+    }catch(e){if(e.code!=='ENOENT')throw e;missing.push(name);}
+  }));
+  const total=paths.filter(n=>n.startsWith('cases/')&&n.endsWith('.json')).length;
+  return {enabled:true,revision:meta.revision,commit:head,total,files:paths.length,
+    fingerprint:hash(JSON.stringify(paths.map(n=>[n,meta.files[n]]))),
+    verified:!changed.length&&!missing.length,changed:changed.sort(),missing:missing.sort(),reconcile};
 }
 // Fetch only the dedicated, signed project branch. It never participates in notes or MR publishing.
 export class ProjectRemote extends TeamRemote{
@@ -73,9 +108,20 @@ export async function syncProject({home,config,git,publicKey,version,remote,forc
   if(config.mode!=='bundled'||!config.enabled.includes('gitlab')||!config.values.GITLAB_PAT)return {enabled:false};
   const root=config.workspace,source=remote||new ProjectRemote({dir:join(home,'team-project.git'),git,token:config.values.GITLAB_PAT});
   const prev=await readJson(join(root,'.pico-manifest.json'),{});
-  const {head,entries,unchanged}=await source.snapshot(force?'':prev.team?.commit);
-  if(!oid(head))invalid();
-  if(unchanged)return {enabled:true,total:prev.team?.total||0,changed:[],revision:prev.team?.revision};
+  let cached;
+  if(!force&&prev.team?.receipt&&oid(prev.team.commit)){
+    try{cached=signedIndex(prev.team.receipt,publicKey);}catch{/* Re-fetch the signed tree. */}
+  }
+  const previous=cached&&cached.revision===prev.team.revision?prev.team.commit:'';
+  let {head,entries,unchanged}=await source.snapshot(previous);
+  if(unchanged){
+    if(!previous||head!==previous)invalid();
+    const result=await audit(root,cached,head,prev.files||{});
+    if(!result.missing.length&&!result.reconcile)return result;
+    // Missing managed files or a restored local copy need a fresh, verified tree.
+    ({head,entries,unchanged}=await source.snapshot(''));
+  }
+  if(unchanged||!oid(head)||!entries)invalid();
   const meta=verifyProject(entries,publicKey);
   if((prev.team?.revision||0)>meta.revision||
      (prev.team?.revision===meta.revision&&prev.team?.commit!==head))throw Error('团队项目修订号未递增，已保留本地版本。');
@@ -88,9 +134,33 @@ export async function syncProject({home,config,git,publicKey,version,remote,forc
       await mkdir(dirname(file),{recursive:true});
       await writeFile(file,entries.get(path),{flag:'wx'});
     }
-    await writeFile(join(temp.path,'manifest.json'),JSON.stringify({version,files:meta.files,team:{commit:head,revision:meta.revision,total}}),{flag:'wx'});
+    await writeFile(join(temp.path,'manifest.json'),JSON.stringify({version,files:meta.files,team:{commit:head,revision:meta.revision,total,receipt:entries.get(receipt).toString('utf8')}}),{flag:'wx'});
     if(!await guard())throw Error('工作区正忙，将在空闲时继续同步团队用例。');
-    const changed=await provision(temp.path,root);
-    return {enabled:true,total,revision:meta.revision,changed,applied:true};
+    await provision(temp.path,root);
+    return {...await audit(root,meta,head),applied:true};
   }finally{await temp.remove();}
+}
+
+// A queued packet already contains exact rule digests. Changing its Skill
+// before claim breaks that dispatch just as surely as changing it while running.
+export function projectInUse(data,reader){
+  if(data.projectError||reader?.issues?.length||data.service?.some(t=>t.queued>0))return true;
+  if(data.tasks.some(t=>['running','starting','queued','waiting'].includes(t.status))||data.devices.some(d=>d.busy))return true;
+  for(const item of reader?.tasks?.values()||[]){
+    if(item.issue||item.dispatches?.some(d=>['queued','waiting_resource','running'].includes(d.state)))return true;
+  }
+  return false;
+}
+export function workflowNotice(config,status={},notes){
+  if(config.mode!=='bundled')return null;
+  const rev=status.revision?'本地修订 '+status.revision:'本地项目';
+  const reason=!status.enabled?'未连接团队工程，按本地项目执行。':
+    status.deferred?'有任务、派单或设备正在使用，空闲后自动重试。':
+    status.error?'暂时无法核对团队版本，将保留本地文件。':
+    status.conflicts?'有 '+status.conflicts+' 个文件与团队版不同，请核对本地修改。':
+    !status.verified?'工程尚未完成校验。':'';
+  const knowledge=notes?.enabled?notes.error?'知识库未完成刷新。':notes.conflicts?'知识库有待处理的本地修改。':!notes.head?'知识库尚未同步。':'':'';
+  const detail=[reason,knowledge].filter(Boolean).join(' ');
+  return {verified:!detail,revision:status.revision||0,detail,
+    text:detail?rev+' · '+detail:'团队工程 · 修订 '+status.revision+' · 已核对 '+status.files+' 个文件'};
 }

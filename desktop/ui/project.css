@@ -179,3 +179,31 @@
 .conversation-scroll{padding:16px 17px}
 .conversation-scroll section+section{border-top:1px solid var(--hair);padding-top:13px;margin-top:15px}
 .conversation-scroll .codex-reply{margin-top:7px}
+
+.receipt-state{display:flex;gap:14px;align-items:flex-start;padding:18px;border-radius:12px;border:1px solid var(--edge);background:var(--layer)}
+.receipt-state>svg{flex:none;margin-top:1px}
+.receipt-state h3{font-size:16px;font-weight:610}
+.receipt-state p{color:var(--body);line-height:1.7;margin:5px 0 0}
+.receipt-gaps{list-style:none;padding:0;margin:4px 0 0}
+.receipt-gaps li{display:flex;gap:12px;align-items:flex-start;line-height:1.65;color:var(--body);padding:12px 0;overflow-wrap:anywhere}
+.receipt-gaps li+li{border-top:1px solid var(--edge)}
+.receipt-gaps li b{flex:none;border-radius:6px;padding:0 5px;min-width:22px;text-align:center;font-size:12px;line-height:22px;color:var(--sub);background:var(--layer)}
+
+/* Requirement folders in the local Codex session browser. */
+.conversation-split{grid-template-columns:minmax(200px,31%) minmax(0,1fr);gap:14px}
+.chat-folder+.chat-folder{border-top:1px solid var(--hair);padding-top:5px;margin-top:5px}
+.chat-folder-title,.chat-live-bar{display:flex;align-items:center;gap:8px;min-width:0;text-align:left;border-radius:9px}
+.chat-folder-title{padding:9px 6px;width:100%;font-size:13px}
+.chat-folder-title:hover{background:var(--hover)}
+.chat-folder-title svg,.chat-folder-title small{color:var(--sub)}
+.chat-folder-title[aria-expanded=true] svg:nth-child(2),.chat-live-bar>svg{color:var(--mint)}
+.chat-folder-title .ellipsis{display:block}
+.chat-folder-title small{margin-top:3px;font-size:11px}
+.chat-count{font-size:11px;background:var(--layer);padding:3px 6px;border-radius:7px;color:var(--sub)}
+.chat-folder .conversation-entry{margin:2px 0 2px 20px;width:calc(100% - 20px);padding:9px 11px}
+.chat-folder .conversation-entry small{margin:0 0 0 21px;font-size:11px}
+.chat-folder .conversation-entry small span{min-width:0}
+.chat-live-bar{border:1px solid var(--line);padding:9px 12px;font-size:12px}
+.chat-live-bar .sub{max-width:36%}
+.conversation-pane header small{font-family:inherit}
+@media(max-width:780px){.conversation-split{gap:8px;grid-template-columns:185px minmax(0,1fr)}.chat-folder-title{gap:5px}}

@@ -94,6 +94,11 @@ export function Provider({id='codex',size=20}){
   const valid=/^(?:antigravity|ark|chatgpt|claude|cline|codebuddy|copilot|cursor|deepseek|devin|glm|goose|grok|hermes|kilocode|kimi|minimax|openclaw|opencode|pi|qoder|qwen|roo-code|teleagent|trae|workbuddy|xiaomimimo|zcode)$/.test(img);
   return <span className={cn('provider',img)} style={{width:size,height:size}}>{valid?<img src={'../assets/providers/'+img+'.png'} draggable="false"/>:source[0]?.toUpperCase()}</span>;
 }
+export function AppVersion(){
+  const {state}=useApp();
+  const version=state.updates?.version;
+  return version?<span className="app-version" aria-label={'当前版本 '+version}>v{version}</span>:null;
+}
 export const AppLogo=({size=29})=><img draggable="false" className="mark" width={size} height={size} alt="" src="../assets/mark.svg"/>;
 export function Modal({title,subtitle,children,footer,width=600,close,side=false,icon:Icon}){
   const ref=useRef(null);
