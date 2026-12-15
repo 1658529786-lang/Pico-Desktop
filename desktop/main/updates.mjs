@@ -14,10 +14,27 @@ async function localFile(path) {
 const safeMessage=err=>/^[\u4e00-\u9fff]|^GitHub |^Windows |^Pico /.test(err?.message)?err.message.slice(0,158):'更新未完成，请检查网络和可用空间后重试。';
 const isPaused=e=>e?.name==='AbortError';
 
+// These are the fixed exit codes returned by PicoPatch.cs. An earlier client
+// might provide no result. Never infer a lock or echo arbitrary command text.
+const recovery=new Map([
+  [20,'更新文件校验未通过，请重新检查更新。'],
+  [21,'安装位置无法核对，请检查安装目录或使用完整包修复。'],
+  [23,'当前运行组件无法通过校验，请使用完整包修复。'],
+  [24,'安装文件仍被占用。请保存工作，等相关进程退出后重新检查。'],
+  [25,'磁盘空间不足，请清理空间后重新检查。'],
+  [26,'更新文件下载中断，请检查网络和代理后重新检查。']
+]);
+function resultCode(arg,version){
+  const prefix='--pico-update-result='+version+'=';
+  if(typeof arg!=='string'||!arg.startsWith(prefix))return -1;
+  const value=arg.slice(prefix.length);
+  return /^2[0-6]$/.test(value)&&recovery.has(Number(value))?Number(value):-1;
+}
+
 export class Updates {
-  constructor({home,rt,version,publicKey,onRelease=()=>{},change=()=>{},blocker=()=>'',reader,now=Date.now}) {
+  constructor({home,rt,version,publicKey,onRelease=()=>{},change=()=>{},blocker=()=>'',reader,now=Date.now,installResult=process.argv.find(a=>a.startsWith('--pico-update-result='))}) {
     if(!isVersion(version))throw Error('当前版本无效。');
-    Object.assign(this,{home,version,publicKey,onRelease,change,blocker,now});
+    Object.assign(this,{home,version,publicKey,onRelease,change,blocker,now,installResult});
     this.app=dirname(rt);
     this.reader=reader||new PublicReader();
     this.dir=join(home,'updates');
@@ -33,12 +50,21 @@ export class Updates {
           paused:isVersion(saved.paused)?saved.paused:''};
         this.progress.state='idle';
         if(isVersion(saved.installing)){
-          const success=!newer(saved.installing,this.version);
-          this.progress.notice=success?'已更新到 '+this.version+'，工作区和个人设置已保留。':'上次安装未完成，当前仍在使用 '+this.version+'。请退出占用运行组件的进程后重试。';
-          if(!success)this.config.paused=saved.installing;
-          await this.save();
+          if(newer(saved.installing,this.version)){
+            this.config.paused=saved.installing;
+            this.config.retry=resultCode(this.installResult,saved.installing);
+          }else{
+            this.config.paused='';
+            this.progress.notice='已更新到 '+this.version+'，工作区和个人设置已保留。';
+          }
+        }else if(Number.isInteger(saved.retry)&&this.config.paused&&newer(this.config.paused,this.version)){
+          this.config.retry=recovery.has(saved.retry)?saved.retry:-1;
         }
-        if('account' in saved)await this.save();
+        if(this.config.retry!==undefined){
+          const reason=recovery.get(this.config.retry)||'请重新检查更新，Pico 会核对本机文件并补齐缺失内容。';
+          Object.assign(this.progress,{state:'retry',available:this.config.paused,notice:'上次安装未完成。'+reason});
+        }
+        if(isVersion(saved.installing)||'account' in saved)await this.save();
       }
       await this.restore();
     }catch(e){this.progress.error='更新设置或缓存需要重新验证。请手动检查更新。';}
@@ -84,6 +110,9 @@ export class Updates {
       await unlink(receipt).catch(absent);
       return;
     }
+    // The receipt only covers a previous comparison. After a failed install
+    // or paused scan, repeat that comparison before offering another restart.
+    if(this.config.paused===meta.version)return;
     if(!exists||exists.size!==meta.size||await shaFile(target)!==meta.sha256)throw Error('更新文件发生变化。');
     verifyManifest(signed,this.publicKey);
     if(!meta.delta)throw Error('缺少增量数据。');
@@ -120,7 +149,8 @@ export class Updates {
         const available=meta.version;
         if(!newer(available,this.version)){
           this.candidate=null;
-          this.config.lastChecked=this.now();this.config.paused='';await this.save();
+          if(this.config.retry!==undefined)this.set({notice:''});
+          this.config.lastChecked=this.now();this.config.paused='';delete this.config.retry;await this.save();
           this.set({state:'current',available:'',size:0,received:0,fullSize:0,changed:null,reused:null});return;
         }
         if(!meta.delta)throw Error('新版本缺少增量索引，已停止下载。');
@@ -130,12 +160,25 @@ export class Updates {
         if(this.config.auto&&this.config.paused!==available){
           try{this.onRelease(available);}catch{/* Keep downloading if the OS rejects a toast. */}
         }
-        if(previous?.sha256===meta.sha256&&previous.version===available){
+        if(!manual&&this.config.paused===available){
+          this.config.lastChecked=this.now();await this.save();
+          if(this.config.retry!==undefined)this.set({state:'retry',available});
+          else if(this.progress.available===available)this.set({state:'paused'});
+          else{
+            await this.folder();
+            const bytes=(await localFile(join(this.dir,meta.file+'.part')))?.size||0;
+            this.set({state:'paused',available,received:Math.min(bytes,meta.size),size:meta.size});
+          }
+          return;
+        }
+        if(!manual&&previous?.sha256===meta.sha256&&previous.version===available){
           this.config.lastChecked=this.now();await this.save();
           this.set({state:'ready'});return;
         }
         this.config.lastChecked=this.now();
-        if(manual)this.config.paused='';
+        this.config.paused='';
+        if(this.config.retry!==undefined)this.set({notice:''});
+        delete this.config.retry;
         await this.save();
         await this.folder();
         this.candidate=null;
@@ -153,9 +196,6 @@ export class Updates {
         }
         let offset=(await localFile(part))?.size||0;
         if(offset>meta.size){await unlink(part);offset=0;}
-        if(!manual&&this.config.paused===available){
-          this.set({state:'paused',received:offset});return;
-        }
         if(offset<meta.size){
           const disk=await statfs(this.dir);
           if(disk.bavail*disk.bsize<meta.size-offset+64*1024*1024)throw Error('磁盘空间不足，请清理后重试。');

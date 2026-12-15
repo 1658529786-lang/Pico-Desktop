@@ -57,16 +57,20 @@ internal static class PicoUpdate {
                 Reply("READY");
                 if(Console.In.ReadLine()!="INSTALL")return 14;
                 if(!current.WaitForExit(45000))return 15;
+                int exitCode=-1;
                 try {
                     string args=(isolated?"/S /NOICONS ":"/PICOUPDATE ")+"/D="+root;
                     using(Process install=Run(setup,args,isolated)){
                         install.WaitForExit();
-                        return install.ExitCode;
+                        exitCode=install.ExitCode;
+                        return exitCode;
                     }
                 } finally {
                     stream.Dispose();
                     if(File.Exists(exe)){
                         string args=isolated?"--user-data-dir=\""+boot+"\"":"";
+                        // Only a local failure code and its version reach the restarted app.
+                        if(exitCode!=0)args+=(isolated?" ":"")+"--pico-update-result="+v+"="+exitCode.ToString(CultureInfo.InvariantCulture);
                         using(Process appProcess=Run(exe,args,isolated)){}
                     }
                 }

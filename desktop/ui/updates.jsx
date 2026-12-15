@@ -17,7 +17,7 @@ export function SoftwareUpdates({dirty}){
     idle:'可以检查新版本',checking:'正在检查新版本…',current:'已是最新版本',
     sizing:u.count?'正在比对本机文件':'正在获取文件索引',downloading:'正在下载 Pico '+u.available,
     paused:'下载已暂停',verifying:'正在校验更新…',ready:u.preparing||'Pico '+u.available+' 已就绪',
-    error:u.received?'下载已中断':'更新未完成'
+    retry:'Pico '+u.available+' 需要重新检查',error:u.received?'下载已中断':'更新未完成'
   };
   const launch=async(name,data)=>{
     wait(name);
@@ -37,7 +37,7 @@ export function SoftwareUpdates({dirty}){
         </div>
         {loading?<Btn small icon={Pause} busy={local==='pause'} onClick={()=>launch('pause')}>暂停</Btn>:
           ready?<Btn primary icon={RotateCw} busy={!!u.preparing||local==='install'} disabled={locked||!!blocked} onClick={()=>launch('install')}>重启更新</Btn>:
-          <Btn icon={resume?Play:RefreshCw} busy={['checking','verifying'].includes(u.state)} disabled={locked} onClick={()=>act('updates.check')}>{resume?'继续下载':'检查更新'}</Btn>}
+          <Btn icon={resume?Play:RefreshCw} busy={['checking','verifying'].includes(u.state)} disabled={locked} onClick={()=>act('updates.check')}>{resume?'继续下载':u.state==='retry'?'重新检查':'检查更新'}</Btn>}
       </div>
       {(loading||paused||u.state==='verifying'||resume)&&<div className="download-range" role="progressbar" aria-label={sizing?'文件比对':'下载进度'} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
         <Bar value={percent} size={5} color={loading||u.state==='verifying'?'mint':'amber'} indeterminate={u.state==='verifying'||sizing&&!u.count}/>
