@@ -1,4 +1,5 @@
-import {app,BrowserWindow,Menu,Tray,dialog,ipcMain,screen,nativeImage,nativeTheme,session,Notification} from 'electron';
+import {app,BrowserWindow,Menu,Tray,dialog,ipcMain,screen,nativeImage,nativeTheme,session,Notification,shell,powerMonitor} from 'electron';
+import {picoAppId,registerUpdateShortcut,updateAlerts} from './update-alerts.mjs';
 import {dirname,join,resolve} from 'node:path';
 import {readFileSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -13,7 +14,7 @@ const asset=name=>join(base,'assets',name);
 const home=app.commandLine.getSwitchValue('user-data-dir') || join(process.env.LOCALAPPDATA||app.getPath('appData'),'Pico','user');
 mkdirSync(home,{recursive:true});
 app.setPath('userData',home);
-app.setAppUserModelId('io.pico.qa.desktop');
+app.setAppUserModelId(picoAppId);
 app.setName('Pico');
 if(!app.requestSingleInstanceLock()){app.exit(0);}
 let main,mini,hudPanel,tray,studio,closing=false,ready=false,quitting=false,expanded=false,anchor=null,drag=null;
@@ -151,14 +152,9 @@ function applyDisplay() {
     {label:'偏好设置',click:open('settings')},{type:'separator'},{label:'退出 Pico',click:()=>void requestQuit()},
   ]));
 }
-let notice,noticeKey,updateNotice,announcedUpdate,deviceRequest;
+let notice,noticeKey,deviceRequest;
 function emit(state){
   if(!ready||closing)return;
-  if(state.updates?.state==='ready'&&!state.updates.blocker&&state.updates.available!==announcedUpdate&&Notification.isSupported()){
-    announcedUpdate=state.updates.available;
-    updateNotice=new Notification({title:'Pico '+announcedUpdate+' 已就绪',body:'安装包已验证。点击查看更新，保存工作后再重启。',silent:true,icon:asset('tray.png')});
-    updateNotice.on('click',()=>showMain({page:'settings',tab:'updates'}));updateNotice.show();
-  }
   if(tray)tray.setToolTip('Pico · '+state.devices.filter(x=>x.online).length+' 台在线 · '+state.tasks.filter(t=>t.status==='running').length+' 个任务执行中');
   const review=state.jobs?.find(j=>j.review)?.review;
   if(review&&review.token!==deviceRequest){
@@ -246,7 +242,13 @@ app.whenReady().then(async()=>{
   Menu.setApplicationMenu(null);
   session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
-  studio=new Studio({home,rt,template,emit,win:()=>main,settings:applyDisplay,exitToInstall:()=>{
+  if(process.platform==='win32'&&!app.commandLine.hasSwitch('user-data-dir')){
+    registerUpdateShortcut(shell,join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs'),process.execPath);
+  }
+  const onRelease=await updateAlerts({home,Notification,icon:asset('tray.png'),open:()=>{
+    if(ready&&!closing)showMain({page:'settings',tab:'updates'});
+  }});
+  studio=new Studio({home,rt,template,emit,onRelease,win:()=>main,settings:applyDisplay,exitToInstall:()=>{
     closing=true;saveGeometry();tray?.destroy();
     void Promise.race([studio.close(),new Promise(r=>setTimeout(r,2400))]).finally(()=>app.quit());
   }});
@@ -270,6 +272,7 @@ app.whenReady().then(async()=>{
   tray=new Tray(nativeImage.createFromPath(asset('tray.png')));
   tray.setToolTip('Pico');tray.on('click',()=>showMain());
   ready=true;createMain();applyDisplay();
+  powerMonitor.on('resume',()=>{if(!closing)studio.updates.checkDue();});
   screen.on('display-removed',()=>{setWide(false);if(hudPanel&&!hudPanel.isDestroyed())hudPanel.setBounds(hudBounds());if(main&&!main.isDestroyed())main.setBounds(bounds());});
   screen.on('display-metrics-changed',()=>setWide(false));
 }).catch(e=>{dialog.showErrorBox('无法启动 Pico',e.message);closing=true;app.quit();});

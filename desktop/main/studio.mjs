@@ -47,12 +47,12 @@ const safeOpen = async (root,rel='.',folder=true) => {
 const emptyData=()=>({tasks:[],runs:[],service:[],issues:[],devices:[],deviceIssues:[],processes:[],jobs:[],checkedAt:0,
   agent:{online:false,sessions:[],providers:[],quotas:[],billing:[],accounts:[]},ports:[],scanning:true});
 export class Studio {
-  constructor({home,rt,template,emit,win,settings,exitToInstall}) {
+  constructor({home,rt,template,emit,win,settings,exitToInstall,onRelease}) {
     Object.assign(this,{home,rt,template,emit,win,settings,exitToInstall});
     this.boot=home;
     const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
     const {publicKey}=JSON.parse(readFileSync(new URL('../shared/update-key.json',import.meta.url),'utf8'));
-    this.updateOptions={rt,version,publicKey,change:()=>this.notify(),blocker:()=>this.updateBlocker()};
+    this.updateOptions={rt,version,publicKey,onRelease,change:()=>this.notify(),blocker:()=>this.updateBlocker()};
     this.bindHome({path:home,custom:false,project:projectAt(home)});
     this.data=emptyData();
     this.attachments=new Map();

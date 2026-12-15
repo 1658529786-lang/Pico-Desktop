@@ -15,9 +15,9 @@ const safeMessage=err=>/^[\u4e00-\u9fff]|^GitHub |^Windows |^Pico /.test(err?.me
 const isPaused=e=>e?.name==='AbortError';
 
 export class Updates {
-  constructor({home,rt,version,publicKey,change=()=>{},blocker=()=>'',reader,now=Date.now}) {
+  constructor({home,rt,version,publicKey,onRelease=()=>{},change=()=>{},blocker=()=>'',reader,now=Date.now}) {
     if(!isVersion(version))throw Error('当前版本无效。');
-    Object.assign(this,{home,version,publicKey,change,blocker,now});
+    Object.assign(this,{home,version,publicKey,onRelease,change,blocker,now});
     this.app=dirname(rt);
     this.reader=reader||new PublicReader();
     this.dir=join(home,'updates');
@@ -46,13 +46,13 @@ export class Updates {
   start(){
     if(this.started||this.closed)return;
     this.started=true;
-    // Run once on startup. A suspended machine catches up on the next hourly tick.
-    const check=(atStartup=false)=>{
-      if(this.config.auto&&!this.busy&&!this.closed&&
-        (atStartup||this.now()-this.config.lastChecked>=86400000||this.config.lastChecked>this.now()))void this.check(false);
-    };
-    this.startTimer=setTimeout(()=>check(true),6500);this.startTimer.unref?.();
-    this.interval=setInterval(check,3600000);this.interval.unref?.();
+    this.startTimer=setTimeout(()=>this.checkDue(true),6500);this.startTimer.unref?.();
+    this.interval=setInterval(()=>this.checkDue(),3600000);this.interval.unref?.();
+  }
+  checkDue(startup=false){
+    if(!this.started||this.closed||!this.config.auto||this.busy)return;
+    const age=this.now()-this.config.lastChecked;
+    if(startup||age<0||age>=3600000-30000)void this.check(false);
   }
   close(){this.closed=true;clearInterval(this.interval);clearTimeout(this.startTimer);this.controller?.abort();}
   snapshot(){
@@ -124,6 +124,12 @@ export class Updates {
           this.set({state:'current',available:'',size:0,received:0,fullSize:0,changed:null,reused:null});return;
         }
         if(!meta.delta)throw Error('新版本缺少增量索引，已停止下载。');
+        signal.throwIfAborted();
+        // Only a newer, signed stable release can generate a system notification.
+        // A paused version stays quiet even on the next automatic check.
+        if(this.config.auto&&this.config.paused!==available){
+          try{this.onRelease(available);}catch{/* Keep downloading if the OS rejects a toast. */}
+        }
         if(previous?.sha256===meta.sha256&&previous.version===available){
           this.config.lastChecked=this.now();await this.save();
           this.set({state:'ready'});return;

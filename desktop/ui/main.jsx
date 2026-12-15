@@ -46,7 +46,7 @@ function TitleBar(){
     {s.projectError?'部分数据不可用':s.scanning?'正在连接':<>自动刷新 <span className="last-time">{fmtTime(s.checkedAt)}</span></>}</span>
     <Btn small ghost icon={RefreshCw} title="刷新数据" aria-label="刷新数据" busy={busy} onClick={refresh}/>
     <span className="spacer"/>
-    {s.updates?.state==='ready'&&<button className="link accent update-badge" onClick={()=>go('settings',{tab:'updates'})}><Dot/>更新到 {s.updates.available}</button>}
+    {s.updates?.available&&<button className="link accent update-badge" title="查看软件更新" onClick={()=>go('settings',{tab:'updates'})}><Dot/>{s.updates.state==='ready'?'更新到':'发现新版'} {s.updates.available}</button>}
     <button className={cn('overlay-toggle',overlay&&'enabled')} aria-pressed={overlay} title={overlay?'隐藏桌面进度':'显示桌面进度'} onClick={()=>pref({overlay:!overlay})}><PanelTop size={15}/>桌面进度</button>
     <i/><Controls/></div>;
 }

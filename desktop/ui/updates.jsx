@@ -63,7 +63,7 @@ export function SoftwareUpdates({dirty}){
     <div className="update-options">
       <div className="setting-row">
         <CloudDownload size={18}/><div className="grow"><strong>自动检查并下载</strong>
-          <p>{u.auto?'启动时和运行期间每天检查，只下载变更内容，等你确认后重启。':'点击检查更新时会自动下载可用版本。'}</p></div>
+          <p>{u.auto?'启动时和运行期间每小时检查。发现新版时发送一次系统通知，确认后再重启。':'点击检查更新时会自动下载可用版本。'}</p></div>
         <Toggle value={u.auto} title="自动检查并下载" disabled={locked} onChange={auto=>launch('configure',{auto})}/>
       </div>
     </div>

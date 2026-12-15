@@ -253,7 +253,7 @@ export function Settings({route}){
     {error&&<Note kind="coral">{error}</Note>}
     <div className="settings-layout">
       <div className="sidenav">{pages.map(([key,n,Icon],i)=><React.Fragment key={key}>{i===5&&<div className="section-label">执行模块</div>}
-        <button className={cn('navitem',key===tab&&'active')} aria-label={n} title={n} onClick={()=>select(key)}><Icon size={15}/>{key==='gitlab'?'GitLab':n}<span className="spacer"/>{key==='updates'&&state.updates?.state==='ready'&&<Dot/>}{i>=5&&o.enabled.includes(key)&&<Dot/>}</button>
+        <button className={cn('navitem',key===tab&&'active')} aria-label={n} title={n} onClick={()=>select(key)}><Icon size={15}/>{key==='gitlab'?'GitLab':n}<span className="spacer"/>{key==='updates'&&state.updates?.available&&<Dot/>}{i>=5&&o.enabled.includes(key)&&<Dot/>}</button>
       </React.Fragment>)}</div>
       <div className="col"><Card className="settings-card" key={tab}><CardTitle extra={groups[tab]&&<Toggle value={enabled} title={groups[tab]} onChange={v=>set({enabled:v?[...o.enabled,tab]:o.enabled.filter(k=>k!==tab)})}/>}>{pages.find(r=>r[0]===tab)?.[1]}</CardTitle>
       {tab==='general'?<Display options={o} set={set}/>:tab==='workspace'?<><DataLocation disabled={dirty||busy}/><Workspace options={o} set={set}/></>:tab==='agent'?<>
