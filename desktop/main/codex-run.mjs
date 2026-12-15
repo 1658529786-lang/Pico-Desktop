@@ -59,7 +59,7 @@ export async function ensureLogin({bin,env,cwd,signal,progress}){
   }catch{signal.throwIfAborted();throw new NeedsInput('未完成 Codex 登录。请确认浏览器可以访问官方登录页，再点击继续。','login');}
   if(!await status())throw new NeedsInput('Codex 登录尚未生效，请稍后继续。','login');
 }
-export function eventReader({config,progress,readOnly=false}){
+export function eventReader({config,progress,readOnly=false,observe}){
   let last='',failure='',complete=false,count=0,hadTurn=false;
   const step=readOnly?'Codex 识别材料':'Codex 后台执行';
   const channel=type=>({command_execution:'检查项目',mcp_tool_call:'调用项目工具',web_search:'核对来源',file_change:'更新项目记录',agent_message:'更新进度'}[type]);
@@ -72,6 +72,7 @@ export function eventReader({config,progress,readOnly=false}){
       if(e.type==='turn.failed'||e.type==='error')failure=String(e.error?.message||e.message||'').slice(0,900);
       if(!['item.started','item.completed'].includes(e.type))return;
       const item=e.item||{};
+      if(e.type==='item.completed')observe?.(item);
       if(item.type==='agent_message'&&e.type==='item.completed'){
         last=String(item.text||'').slice(0,120000);
         if(!readOnly&&last.trim())progress({step,message:scrub(last,config),note:scrub(last,config).replace(/\s+/g,' ').slice(0,145)});
@@ -85,9 +86,9 @@ export function eventReader({config,progress,readOnly=false}){
     }
   };
 }
-export async function invokeCodex({bin,cwd,env,config,prompt,signal,progress,images=[],readOnly=false,resume}){
+export async function invokeCodex({bin,cwd,env,config,prompt,signal,progress,images=[],readOnly=false,resume,observe}){
   signal.throwIfAborted();
-  const reader=eventReader({config,progress,readOnly});
+  const reader=eventReader({config,progress,readOnly,observe});
   const child=spawn(bin,runArgs(cwd,images,readOnly,resume),{cwd,env,stdio:['pipe','pipe','pipe'],windowsHide:true,signal});
   let buffer='',stderr='',error='',overflow=false;
   const end=new Promise(ok=>{child.once('close',ok);});

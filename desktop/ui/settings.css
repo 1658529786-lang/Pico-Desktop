@@ -133,3 +133,33 @@
 .about{padding:0 5px}
 @media(max-width:1080px){.settings-layout{grid-template-columns:166px minmax(0,1fr)}.sidenav .navitem{padding:0 8px;gap:7px}.welcome-content{padding-inline:43px}.welcome-side{padding-inline:28px}.local{font-size:11px}}
 @media(max-height:710px){.welcome-content{padding-block:41px 22px}.wizard-title h1{margin:5px 0;font-size:23px}.wizard-scroll{margin-top:14px}.wizard-actions{margin-top:6px;padding-top:16px}.workspace-form{gap:16px}.welcome-side{padding-block:39px 22px}.welcome-preview{height:29vh}.welcome-side ol{margin-top:5px}.setting-row{padding-block:12px}.brief.checks{margin-top:12px}.sidenav .navitem{min-height:31px}.module-header>button:first-child{padding-block:10px}}
+
+.web-accounts{display:flex;flex-direction:column;gap:12px;container-type:inline-size}
+.web-accounts>.row>strong{font-size:14px}
+.web-accounts p{color:var(--sub);line-height:1.65;margin:0;font-size:12px}
+.web-accounts p.amber{color:var(--amber)}
+.web-scopes{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.web-scopes>div{display:grid;gap:6px;min-width:0}
+.web-scopes .sub{font-size:12px}
+.web-scopes .tabs{display:flex;width:100%;padding:4px}
+.web-scopes .tabs button{min-height:29px;padding-inline:8px;font-weight:500}
+.web-scopes .tabs button.selected{color:var(--mint)}
+.web-profiles{display:flex;flex-direction:column;gap:12px}
+.web-pair{display:flex;flex-direction:column;gap:11px;border-radius:11px;padding:15px 16px;background:color-mix(in srgb,var(--layer) 64%,var(--card));border:1px solid var(--edge)}
+.web-pair .form-grid{gap:14px;grid-template-columns:1fr 1fr}
+.web-pair .secret,.web-pair .field{min-width:0}
+.web-pair .row>b{font-size:13.5px}
+.web-pair small{font-size:12px}
+.web-method{background:color-mix(in srgb,currentColor 10%,transparent);font-size:11.5px;border-radius:6px;padding:2px 7px}
+.web-subtitle{font-weight:560;font-size:13px;margin:3px 0 -1px}
+.web-subtitle svg{color:var(--mint)}
+.web-routes{font-size:12.5px;color:var(--sub)}
+.web-routes summary{display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--body);width:fit-content}
+.web-routes summary:hover,.web-advanced:hover{color:var(--mint)}
+.web-routes[open] summary svg:last-child{transform:rotate(180deg)}
+.web-routes p{margin:7px 0 0 20px}
+.web-advanced{width:100%;border-top:1px solid var(--hair);padding-top:15px;font-weight:550}
+@container(max-width:495px){
+  .web-scopes,.web-pair .form-grid{grid-template-columns:1fr;gap:10px}
+  .web-pair{padding:12px}
+}

@@ -89,7 +89,7 @@ function FocusTask(){
   if(!t)return <Card className="focus onboard">
     <div className="welcome-art" aria-hidden="true"><div className="orbit orbit-a"></div><div className="orbit orbit-b"></div><div className="orbit orbit-c"></div><AppLogo size={53}/><div className="float float-a"><Smartphone size={17}/></div><div className="float float-b"><ListChecks size={19}/></div><div className="float float-c"><SquareTerminal size={15}/></div></div>
     <div className="card-title"><span className="mint"><Radio size={16}/></span><h3>任务进度</h3></div>
-    <h2>{s.scanning?'正在读取工作区…':'准备好第一次提测了'}</h2><p>粘贴需求或导入附件，交给 Codex 接续。</p>
+    <h2>{s.scanning?'正在读取工作区…':'准备好第一次提测了'}</h2><p>粘贴需求或导入附件，点击运行即可开始。</p>
     <div className="actions"><Btn small onClick={()=>go('cases')} icon={ListChecks}>浏览用例</Btn><button className="link" onClick={()=>open('codex',{})}>配置 Codex <ArrowRight size={14}/></button></div>
   </Card>;
   const pinned=t.id===s.config.pinnedTask;
@@ -112,7 +112,7 @@ export function Overview(){
   const sessions=[...s.agent.sessions].sort((a,b)=>Number(b.state==='running')-Number(a.state==='running')).slice(0,4);
   const recent=[...s.tasks].sort((a,b)=>b.at-a.at).slice(0,5);
   return <Page title="运行概览" className="overview" extra={<>
-    <Btn icon={SquareTerminal} onClick={()=>open('codex',{})}>打开 Codex</Btn><Btn icon={Plus} primary onClick={()=>open('intake')}>新建提测</Btn></>}>
+    <Btn icon={SquareTerminal} onClick={()=>open('codex',{})}>Codex 连接</Btn><Btn icon={Plus} primary onClick={()=>open('intake')}>新建提测</Btn></>}>
     {s.projectError&&<Note kind="amber">{s.projectError}</Note>}
     {(s.link?.stale||s.link?.error)&&<Note kind="amber"><div>{s.link.error||'Codex 接入仍指向旧位置。请更新路径，重新载入当前项目。'} <button className="link" onClick={()=>open('codex',{})}>连接管理 <ArrowUpRight size={13}/></button></div></Note>}
     {s.migration?.missing?.length>0&&<Note kind="amber"><div>请核对本机的{s.migration.missing.join('、')}。 <button className="link" onClick={()=>go('settings')}>偏好设置 <ArrowUpRight size={13}/></button></div></Note>}

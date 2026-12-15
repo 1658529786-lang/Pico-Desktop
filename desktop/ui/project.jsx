@@ -79,7 +79,7 @@ export function CaseView({item:c}){
     <div className="spacer"/><Btn onClick={()=>run('plan')} icon={Workflow}>预览计划</Btn><Btn primary icon={Play} onClick={()=>run('run')}>个人运行</Btn></>}>
     <div className="tag-line">{c.channels.map(v=><span className="tag blue" key={v}>{channel(v)}</span>)}
     {c.subject&&<span className="tag">{c.subject}</span>}{c.environment&&<span className="tag">{envNames[c.environment]||c.environment}</span>}{c.executor&&<span className="tag">{c.executor}</span>}<div className="spacer"/><CopyBtn text={c.id} label="复制编号"/></div>
-    <Note>个人运行会使用独立记录。正式提测请在 Codex 中关联原任务、核对角色并串行派单。</Note>
+    <Note>个人运行会使用独立记录。正式提测请在任务中心点击「运行」，Pico 会自动跟进派单。</Note>
     {!!c.areas.length&&<><CardTitle>业务范围</CardTitle><p className="selectable">{c.areas.map(printable).join(' · ')}</p></>}
     {!!c.preconditions.length&&<><CardTitle>前置条件</CardTitle><ul className="bullets selectable">{c.preconditions.map((x,i)=><li key={i}>{printable(x)}</li>)}</ul></>}
     {!!c.steps.length?<><CardTitle count={c.steps.length}>操作与预期</CardTitle><div className="steps selectable">{c.steps.map((r,i)=><div key={i}><i>{i+1}</i><div><b>{printable(r.action)} {printable(r.target)}</b>{r.expectation&&<p>{printable(r.expectation)}</p>}</div></div>)}</div></>:<Note>具体步骤由执行器定义，可先预览运行计划。</Note>}
@@ -116,7 +116,7 @@ export function Tools(){
   </Page>;
 }
 export function ToolView({tool:t}){
-  const {act,open}=useApp();
+  const {job,open}=useApp();
   const fields=t.schema.properties||{},initial=Object.fromEntries((t.schema.required||[]).map(k=>{
     const field=fields[k]||{};return [k,field.default??field.enum?.[0]??({boolean:false,object:{},array:[],integer:0,number:0})[field.type]??''];
   }));
@@ -133,7 +133,7 @@ export function ToolView({tool:t}){
     }catch(e){if(e.message!=='已取消')explain(e.message);}finally{wait(false);}
   };
   return <Modal icon={Braces} title={t.name} width={700} footer={<>
-    <Btn ghost icon={SquareTerminal} onClick={()=>open('codex',{prompt:'请在当前测试项目中核对任务、角色与授权，查看 '+t.name+' 的参数和适用范围，等我确认后再调用。'})}>在 Codex 中查看</Btn>
+    <Btn ghost icon={SquareTerminal} onClick={()=>job({type:'codexReview',tool:t.name})}>让 Codex 说明</Btn>
     <div className="spacer"/><Btn primary icon={Play} busy={busy} onClick={run}>{t.query?'查询':'检查并执行'}</Btn></>}>
     <p className="selectable">{t.description}</p>
     {!t.query&&<Note kind="amber">可能执行测试或修改数据。请核对原任务、执行角色和授权，独立接单操作请在指定聊天内完成。</Note>}

@@ -1,4 +1,4 @@
-import {DeviceView,DeviceHelp} from './devices.jsx';
+import {DeviceView,DeviceHelp,DeviceReview} from './devices.jsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity,ArrowRight,ArrowUpRight,BookOpen,Boxes,ChartNoAxesCombined,Check,CheckCircle2,ChevronDown,ChevronRight,CircleAlert,Command,Copy,Files,Folder,FolderOpen,GitFork,Grid2X2,Home,LayoutDashboard,Layers,Library,LibraryBig,ListChecks,MessagesSquare,Minus,MonitorSmartphone,PanelLeft,PanelTop,PanelsTopLeft,Pin,Plus,Power,RefreshCw,Search,Settings2,Square,SquareTerminal,X} from 'lucide-react';
@@ -83,7 +83,7 @@ function Advisory(){
 function Palette(){
   const {state:s,open,go,dismiss}=useApp();
   const [q,set]=useState(''),[idx,change]=useState(0);
-  const items=[['新建提测',Plus,()=>open('intake'),'操作'],['打开 Codex',SquareTerminal,()=>open('codex'),'操作'],['使用指南',BookOpen,()=>open('guide'),'帮助 · F1'],...sections.map(([k,label,Icon])=>[label,Icon,()=>go(k),'页面']),
+  const items=[['新建提测',Plus,()=>open('intake'),'操作'],['Codex 连接',SquareTerminal,()=>open('codex'),'操作'],['使用指南',BookOpen,()=>open('guide'),'帮助 · F1'],...sections.map(([k,label,Icon])=>[label,Icon,()=>go(k),'页面']),
     ...s.tasks.map(t=>[t.title,ListChecks,()=>open('task',{id:t.id}),t.id]),
     ...s.agent.sessions.map(a=>[a.name,MessagesSquare,()=>open('session',{session:a}),'会话 · '+a.source])]
     .filter(([label,,,d])=>(label+' '+d).toLowerCase().includes(q.trim().toLowerCase())).slice(0,40);
@@ -163,12 +163,14 @@ function App(){
   },[state?.jobs]);
   if(!state)return mini?null:<div className="failure"><AppLogo size={42}/>{error?<><Note kind="coral">{error}</Note><Btn onClick={()=>location.reload()}>重新加载</Btn></>:<Spinner/>}</div>;
   const Page=sections.find(r=>r[0]===route.page)?.[3]||Overview,Popup=dialog&&popups[dialog.type];
+  const reviewing=state.jobs?.find(j=>j.review);
   const ctx={state,update,go,open,dismiss,act,copy,job,notify,pref,dirty,draft};
   return <AppContext.Provider value={ctx}>{mini?<Mini/>:<>
     {!state.config?<div className="intro"><div className="intro-bar"><Controls/></div><Welcome/></div>:
     <div className="shell"><Sidebar page={route.page}/><div className="stage"><TitleBar/><Advisory/><main ref={main}>
       <Boundary key={route.key}><Page route={route}/></Boundary></main></div></div>}
     {Popup&&(state.config||dialog.type==='guide')&&<Popup key={dialog.key} {...dialog.props}/>}
+    {reviewing&&<DeviceReview key={reviewing.review.token} job={reviewing}/>}
     <Toast toast={toast} hide={()=>push(null)}/>
   </>}</AppContext.Provider>;
 }

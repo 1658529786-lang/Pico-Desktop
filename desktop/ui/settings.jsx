@@ -3,6 +3,8 @@ import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Boxes,Braces
 import {AppLogo,api,win,cn,useApp,Btn,Card,CardTitle,Page,Dot,Empty,Field,Toggle,Select,Tabs,Note,Provider,Spinner,CopyBtn,TextResult,LabelValue} from './core.jsx';
 import {modules,fields,groups} from '../shared/schema.mjs';
 import {SoftwareUpdates} from './updates.jsx';
+import {WebAccounts} from './web-accounts.jsx';
+import {loginKeys} from '../shared/web-accounts.mjs';
 const icons={gitlab:GitFork,android:Smartphone,ios:Smartphone,web:Globe,mini:Scan,source:Code2,data:Database,service:Server,llm:Sparkles};
 export const envChoices=[['qa','QA 测试'],['stage','预发'],['product','生产']];
 export const subjects=[['','从正文识别'],['海南','海南'],['南京','南京'],['银川','银川']];
@@ -29,13 +31,18 @@ function Options({options,set,group,brief=false}){
   };
   const [custom,expand]=useState(false);
   const mini=group==='mini';
-  const inputs=fields[group].filter(([k])=>!mini||custom||k.endsWith('_RUNNER_DIR')||options.values[k]||options.saved?.includes(k));
+  const web=group==='web';
+  const inputs=fields[group].filter(([k])=>web?!loginKeys.has(k)&&(k==='QA_BROWSER_EXECUTABLE'||custom):
+    !mini||custom||options.values[k]||options.saved?.includes(k));
   return <div className={cn('module-content',brief&&'brief')}>
     {group==='gitlab'&&<>
       <div className="repo-links"><button onClick={()=>act('site',{id:'backend'})}><span className="violet"><Server size={16}/></span><div><b>后端</b><small>healthhospital</small></div><ArrowUpRight size={13}/></button>
       <button onClick={()=>act('site',{id:'frontend'})}><span className="blue"><Code2 size={16}/></span><div><b>前端</b><small>hospital-web</small></div><ArrowUpRight size={13}/></button></div>
       <p>内置项目将自动同步已签名的团队用例和执行脚本。读取代码和团队资料需要 <code>read_api</code> 与 <code>read_repository</code>。需要投稿时，选择 <code>read_api</code> 与 <code>write_repository</code>。</p>
     </>}
+    {web&&<><WebAccounts options={options} set={set} Secret={Secret}/>
+      <button type="button" className="link web-advanced" aria-expanded={custom} onClick={()=>expand(!custom)}>
+        <Settings2 size={15}/>{custom?'收起高级配置':'登录态、H5 与窗口设置'} {custom?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button></>}
     <div className={cn('form-grid',inputs.length<4&&'single')}>
     {inputs.map(([k,label,type,hint])=>{
       const value=options.values[k],saved=options.saved?.includes(k);
@@ -52,7 +59,7 @@ function Options({options,set,group,brief=false}){
     </div>
     {group==='gitlab'&&<><SwitchRow title="同步团队知识库" value={options.syncNotes} onChange={syncNotes=>set({syncNotes})} desc="health-ai/qa-knowledge · 启动、提测和每 15 分钟检查更新。只在你确认后推送所选笔记。"/><div className="helper"><ShieldCheck size={14}/>内置项目会用同一令牌同步签名的团队用例和脚本。移除令牌后保留本机副本。</div></>}
     {mini&&<><button type="button" className="link" aria-expanded={custom} onClick={()=>expand(!custom)}>{custom?'收起可选设置':'自定义 IDE、工程、端口和账号'} {custom?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>
-      <Note>默认从代码仓库识别 hospital-mini，使用内置 Python 和海南 QA 配置。请登录已授权的微信开发者工具，运行前会核对版本、分支和地域。</Note></>}
+      <Note>确认小程序测试后，Pico 会用本人 GitLab 令牌核对前端，按主体和环境准备代码。缺少适配的微信开发者工具时，单独征得授权再下载。安装完成后自动检查登录、基础库和调试连接。</Note></>}
     {group==='ios'&&<Note>Windows 需能识别 iPhone。WebView 需开启“Web 检查器”，原生操作另需已签名的 WDA。</Note>}
     {group==='source'&&<Note>仓库根目录用于 GitLab 同步与白盒执行。配置自定义目录后，请先核对已有项目也已支持该路径选项。</Note>}
   </div>;

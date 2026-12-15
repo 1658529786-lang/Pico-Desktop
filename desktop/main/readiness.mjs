@@ -8,13 +8,17 @@ export function requirementsFor(requirement,dispatches=[]){
   const need=new Set(),mobile=new Set();
   const read=(c,title='')=>{
     if(!c||c.verification==='whitebox'||c.role==='source-whitebox')return;
-    const content=(c.text||'')+' '+title;
+    const source=[c.text,c.expected,c.title,c.description,c.sourceRange?.original,title].filter(s=>typeof s==='string').join(' ');
+    const noPhone=/(?:无需|不需(?:要)?|不测|不涉及|排除|不要求|不包含|跳过)\s*(?:手机|真机|App)(?:端|真机|测试)?/i.test(source);
+    const content=source
+      .replace(/(?:无需|不需(?:要)?|不含|不测|不涉及|排除|不要求|不包含|跳过)\s*(?:[iI][oO][sS]|iPhone|安卓|Android|苹果|手机|小程序|微信开发者工具|真机|Web|H5|浏览器|IDE|App)(?:端|真机|测试)?/giu,'')
+      .replace(/(?:Android|iPhone|iOS|安卓|苹果|小程序|真机|Web|H5|IDE|App)(?:端)?\s*(?:不在本次范围|暂不测试|无需验证)/giu,'');
     const explicit=Array.isArray(c.platforms)?c.platforms:[];
     const android=c.platform==='android'||explicit.includes('android')||c.channel==='android'||c.role==='app-android'||/android|安卓/i.test(content);
     const ios=c.platform==='ios'||explicit.includes('ios')||c.channel==='ios'||c.role==='app-ios'||/\biOS\b|iPhone|iPad|苹果端|苹果手机|苹果真机/i.test(content);
-    if(c.channel==='miniapp'||c.role==='wechat-miniapp'||/微信小程序|小程序端/i.test(content))need.add('mini');
-    if(['web','h5'].includes(c.channel)||['operations-web','patient-h5'].includes(c.role)||/\bH5\b|运营后台|Web\s*端/i.test(content))need.add('web');
-    if(['app','ios','android'].includes(c.channel)||/^(?:app-android|app-ios)$/.test(c.role)||android||ios||/真机|手机实测|(?:^|[^a-z])app\s*[端内]/i.test(content)){
+    if(['miniapp','mini','wechat-miniapp'].includes(c.channel)||c.role==='wechat-miniapp'||explicit.includes('miniapp')||/小程序|微信(?:开发者工具|IDE)|\b(?:Minium|miniapp|IDE)\b/i.test(content))need.add('mini');
+    if(['web','h5'].includes(c.channel)||['operations-web','patient-h5'].includes(c.role)||explicit.some(k=>['web','h5'].includes(k))||/\bH5\b|运营后台|管理后台|浏览器|网页|PC\s*端|\bWeb\b|Web\s*端/i.test(content))need.add('web');
+    if(c.channel==='app'&&!noPhone||['ios','android'].includes(c.channel)||/^(?:app-android|app-ios)$/.test(c.role)||android||ios||/真机|手机实测|移动端|(?:^|[^a-z])app(?:\b|端|内)/i.test(content)){
       if(android)mobile.add('android');
       if(ios)mobile.add('ios');
       if(!ios&&!android)mobile.add('phone');
@@ -22,6 +26,10 @@ export function requirementsFor(requirement,dispatches=[]){
   };
   const criteria=Array.isArray(requirement?.criteria)?requirement.criteria:[];
   if(!criteria.length&&requirement)read(requirement,requirement.title);
+  else if(criteria.some(c=>c.verification!=='whitebox'&&c.role!=='source-whitebox'))read({text:requirement?.title});
+  for(const channel of Array.isArray(requirement?.channels)?requirement.channels:[]){
+    if(!criteria.some(c=>c.channel===channel))read({channel});
+  }
   for(const c of criteria)read(c,c.channel==='app'||!c.channel?requirement?.title:'');
   // A channel can be explicit even when a sentence has no machine-readable
   // assertion yet. Include its device in the advisory, never in the verdict.
@@ -29,7 +37,8 @@ export function requirementsFor(requirement,dispatches=[]){
     const text=gap?.sourceRange?.original;
     if(typeof text==='string'&&!/仅白盒|只查代码|无需实测|不在本次范围|不要求真机|无需真机/.test(text))read({text});
   }
-  for(const d of dispatches)if(['queued','waiting','running'].includes(d.status))read(d);
+  for(const d of dispatches)if(['queued','waiting','waiting_resource','running'].includes(d.status))
+    read({...d,channel:d.channel||d.scope?.channel,role:d.scenario||d.role||d.worker?.role});
   if(mobile.size>1)mobile.delete('phone');
   return [...mobile,...need].sort();
 }
@@ -43,7 +52,7 @@ export function readiness(needs,devices,env,config,at,taskId){
       const tool=env?.items?.find(r=>r.id===id&&r.name===(id==='mini'?'微信开发者工具':'Playwright'));
       const ok=tool?.ready;
       add(id,ok?'ok':'warn',ok?(id==='mini'?'检测到 IDE，执行前核对登录和项目':'已检测到浏览器与 Playwright'):
-        (id==='mini'?'未找到微信开发者工具，需登录并打开授权工程':'没有发现 Edge 或 Chrome，请指定浏览器路径'));
+        (id==='mini'?'未找到适配版本，运行时可授权下载安装':'没有发现 Edge 或 Chrome，请指定浏览器路径'));
       continue;
     }
     if(!at){add(id,'checking','正在识别设备');continue;}
@@ -74,6 +83,26 @@ export function readiness(needs,devices,env,config,at,taskId){
     add(id,'ok',d.name+(d.busy?' · 由本任务使用':' · 已连接'));
   }
   return {checks,at,waiting:checks.some(x=>x.level==='checking'),warnings:checks.filter(x=>x.level==='warn'),ok:checks.length>0&&checks.every(x=>x.level==='ok')};
+}
+
+export function reviewNeeds(plan,additional=[]){
+  const known=new Set([...additional,...requirementsFor({...plan,intakeGaps:plan?.intakeGaps||plan?.gaps},plan?.dispatches||[])]);
+  if(known.has('android')||known.has('ios'))known.delete('phone');
+  return ['web','android','ios','phone','mini'].filter(id=>known.has(id));
+}
+export function reviewRows(needs,devices,env,config,at,taskId,locks=[]){
+  const checks=readiness(needs,devices,env,config,at,taskId).checks;
+  return checks.map(row=>{
+    const {id,level}=row,tool=id==='web'||id==='mini';
+    const label={android:'Android 真机',ios:'iPhone 真机',phone:'移动真机',mini:'微信开发者工具',web:'Web 浏览器'}[id];
+    const connected=devices.filter(d=>(d.platform===id||id==='phone'&&['ios','android'].includes(d.platform))&&d.online&&!d.simulated);
+    const busy=tool?locks.some(l=>l.taskId!==taskId&&(id==='mini'?'wechat-miniapp'===l.role:['operations-web','patient-h5'].includes(l.role))):
+      connected.length>0&&connected.every(d=>d.busy&&d.taskId!==taskId);
+    const mood=busy?'busy':level==='checking'?'checking':level==='ok'||connected.length?'online':'offline';
+    const status=busy?'忙碌':mood==='checking'?'检测中':mood==='online'?(id==='mini'?'已安装':tool?'可用':'在线'):(tool?'未就绪':'离线');
+    const reason=busy&&tool?'其他任务正在使用此工具':id==='mini'&&level!=='ok'?'确认后复检，缺少 IDE 时需单独授权下载':row.reason;
+    return {...row,label,status,mood,reason,attention:busy||level!=='ok'};
+  });
 }
 
 export const deviceId=(p,serial)=>p+'-'+hash(p+':'+serial.toLowerCase()).slice(0,24);

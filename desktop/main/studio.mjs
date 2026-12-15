@@ -9,10 +9,11 @@ import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,normalize,scru
 import {devices,ProcessMonitor,detect,mask,listening,hudHostAge} from './system.mjs';
 import {ProjectReader,prioritize} from './tasks.mjs';
 import {TaskShelf,working} from './task-shelf.mjs';
+import {prepareMini} from './mini-setup.mjs';
 import {Jobs,services} from './jobs.mjs';
 import {AgentHud,connectHudService,hudIssue} from './agents.mjs';
 import {Hardware,validateWda} from './hardware.mjs';
-import {readiness,readLocks} from './readiness.mjs';
+import {readiness,readLocks,reviewNeeds,reviewRows} from './readiness.mjs';
 import {Updates} from './updates.mjs';
 import {updateConflict,updateWork,prepareForUpdate} from './update-preparation.mjs';
 import {installUponExit} from './install-update.mjs';
@@ -26,7 +27,7 @@ import {readLocation,chooseLocation,projectAt,storeLocation,openLocation} from '
 import {addMaterials,selection,fileFilters} from './materials.mjs';
 import {readRun} from './qa-run.mjs';
 import {projectChats} from './codex-chats.mjs';
-import {integration,rebuildManaged,openCodex,handoffPrompt,terminalCommand,viaAgentHud,queueCodex} from './codex.mjs';
+import {integration,rebuildManaged,openCodex,reviewPrompt,viaAgentHud,queueCodex} from './codex.mjs';
 import {projects,branches,syncRepo,localProjects,inspectRepo,reposRoot,repoPath,knownProjects,ccBrief,verifyHead} from './gitlab.mjs';
 
 const external={team:teamUrl,releases:releasePage,codex:'https://developers.openai.com/codex/app/windows/',mcp:'https://developers.openai.com/codex/mcp/',
@@ -321,7 +322,7 @@ export class Studio {
     const c=this.config;
     const d=await this.hardware.read(this.jobs.active,force);
     if(!d||c!==this.config)return;
-    const endpoints=[['提测服务',c.port],['回归 MCP',18766],['Appium MCP',4331],['iOS 检查器',iosPort(c)],['海南小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_HN_WS_PORT||9423)],['银川小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_WS_PORT||9437)]];
+    const endpoints=[['提测服务',c.port],['回归 MCP',18766],['Appium MCP',4331],['iOS 检查器',iosPort(c)],['海南小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_HN_WS_PORT||9423)],['银川小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_WS_PORT||9437)],['南京小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_NJ_WS_PORT||9451)]];
     const ports=await Promise.all(endpoints.map(async ([name,port])=>({name,port,listening:await listening(port)})));
     if(c!==this.config)return;
     this.data.ports=ports;
@@ -389,7 +390,12 @@ export class Studio {
     const allJobs=this.jobs?.list()||[];
     const split=this.shelf?.split([...(this.shelf.drafts||[]),...data.tasks],allJobs)||{tasks:data.tasks,trash:[]};
     const removed=new Set(split.trash.map(t=>t.id));
-    const jobs=allJobs.filter(j=>!removed.has(j.taskId));
+    const jobs=allJobs.filter(j=>!removed.has(j.taskId)).map(j=>{
+      if(!j.review||j.review.kind==='wechat')return j;
+      const locks=data.tasks.filter(t=>t.status==='running'&&t.id!==j.taskId).flatMap(t=>(t.needs||[]).map(n=>
+        ({taskId:t.id,role:n==='mini'?'wechat-miniapp':n==='web'?'operations-web':''})));
+      return {...j,review:{...j.review,items:reviewRows(j.review.needs,data.devices,this.env,this.pub,data.deviceTime,j.taskId,locks)}};
+    });
     const tasks=split.tasks.map(t=>{
       const job=jobs.find(j=>j.type==='codexTest'&&j.taskId===t.id);
       const row={...t,deviceCheck:readiness(t.needs,data.devices,this.env,this.pub,data.deviceTime,t.id)};
@@ -561,6 +567,12 @@ export class Studio {
     if(this.applyingProject||this.projectStatus?.starter&&this.projectSync)await this.projectSync;
     if(this.config!==c||this.applyingProject)throw Error('项目正在切换，请刷新后重试。');
     let data={type:input.type,taskId:input.taskId,query:input.query,caseId:input.caseId,platform:input.platform};
+    if(data.type==='codexReview'){
+      const taskId=input.taskId,tool=input.tool;
+      if(!((taskId&&!tool&&this.snapshot().tasks.some(t=>t.id===taskId))||
+        (tool&&!taskId&&this.jobs.tools.some(t=>t.name===tool))))throw Error('请重新选择历史任务或项目工具。');
+      return this.jobs.consult({bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,prompt:reviewPrompt({taskId,tool})});
+    }
     if(data.type==='codexTest'||data.type==='intake'&&input.body?.fileIds){
       const draftId=input.type==='codexTest'&&this.shelf.drafts.some(t=>t.id===data.taskId)?data.taskId:null;
       if(data.taskId&&this.snapshot().trash.some(t=>t.id===data.taskId))throw Error('请从回收站恢复任务后再继续。');
@@ -578,6 +590,14 @@ export class Studio {
       const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
       return this.jobs.prd({body,id,draftId,shelf:this.shelf,files,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
         sync:()=>this.beforeAnalysis(),
+        prepareMini:async request=>prepareMini({...request,refresh:async()=>{
+          const env=await detect(this.rt,c);
+          if(this.config===c){this.env=env;this.notify();}
+        }}),
+        deviceNeeds:async plan=>{
+          const row=this.data.tasks.find(t=>t.id===plan.taskId);
+          return reviewNeeds(plan,row?.autoNeeds||row?.needs);
+        },
         inspect:async taskId=>{
           this.sniffed.add(taskId);
           await Promise.all([this.readDevices(true),this.readTasks(true)]);
@@ -613,7 +633,7 @@ export class Studio {
     }else if(data.type==='run') {
       const row=(await this.reader.catalog()).find(x=>x.id===input.caseId);
       if(!row)throw new Error('找不到已登记用例。');
-      await this.confirm('个人运行','运行「'+row.name+'」及关联用例？','使用独立编号和当前授权配置，可能操作目标页面、设备或测试数据。正式提测请从原任务交给 Codex 串行派单。','开始运行');
+      await this.confirm('个人运行','运行「'+row.name+'」及关联用例？','使用独立编号和当前授权配置，可能操作目标页面、设备或测试数据。正式提测请在原任务点「运行」，Pico 会自动串行派单。','开始运行');
     }else if(Object.hasOwn(services,data.type)) {
       const def=services[data.type];
       const details={service:'本地服务将读取已有队列，并可能按授权执行排队任务。',mcp:'允许本机客户端调用回归工具，可能包含写操作，仅在受信任的电脑上开启。',appium:'允许本机 MCP 客户端控制已授权设备。',ios:'请先在目标 iPhone 中开启 Web 检查器。'};
@@ -704,6 +724,15 @@ export class Studio {
     const hud=this.hud;
     if(name.startsWith('agent.')&& !c.agentHud && name!=='agent.open')throw new Error('请在设置中启用 Pico HUD。');
     switch(name) {
+      case 'job.confirmInstall':return this.jobs.confirmInstall(data);
+      case 'job.reviseDevices':return this.jobs.confirmDevices(data,true);
+      case 'job.confirmDevices':return this.jobs.confirmDevices(data);
+      case 'job.refreshDevices':{
+        if(!this.jobs.active.some(j=>j.id===data.id&&j.review?.kind!=='wechat'&&j.review?.token===data.token))throw Error('设备确认已结束。');
+        const [env]=await Promise.all([detect(this.rt,c),this.readDevices(true),this.readTasks(true)]);
+        if(this.config===c)this.env=env;
+        this.notify();return true;
+      }
       case 'task.pause':return this.manageTask('pause',data);
       case 'task.trash':return this.manageTask('trash',data);
       case 'task.restore':return this.manageTask('restore',data);
@@ -781,7 +810,14 @@ export class Studio {
       case 'agent.route':{
         const target=hud.targets?.find(x=>x.id===data.id&&x.reachable!==false);
         if(!target)throw new Error('目标会话暂不可达。');
-        return viaAgentHud(target,scrub(data.text,c));
+        if(typeof data.text!=='string')throw Error('请填写交接内容。');
+        const message=scrub(data.text,c).trim(),prompt=viaAgentHud(target,message);
+        await this.confirm('会话交接','通过 Codex 发给「'+target.name+'」？',
+          [target.client,target.project,target.id].filter(Boolean).join(' · ')+'\nPico 将请求排队发送一次，接收方可能开始工作。\n\n'+message,'确认发送');
+        const match=(await hud.recipients()).find(r=>r.id===target.id&&r.reachable!==false);
+        if(!match||match.client!==target.client||match.project!==target.project||match.name!==target.name||this.config!==c||this.installing||this.saving)
+          throw Error('接收会话或项目已变化，请重新核对。');
+        return this.jobs.consult({bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,prompt,target,message});
       }
       case 'codex.queue':{
         const known=hud.known.get(data.id);
@@ -789,9 +825,9 @@ export class Studio {
         if(!known || !target?.sameProject)throw new Error('请先在当前项目打开 Codex 会话。');
         const message=scrub(data.text,c);
         await this.confirm('投递给 Codex','向「'+target.name+'」发送以下任务？','会话 '+target.id+'\n将按用户消息入队，可能消耗额度或触发项目操作。\n\n'+message,'确认入队');
-        return queueCodex(this.env.codex,{...known,id:data.id},message,c.workspace);
+        if(c!==this.config||this.installing||this.saving)throw Error('项目正在切换，请重新核对。');
+        return queueCodex(c.codex||runtimePaths(this.rt).codex||this.env.codex,{...known,id:data.id},message,c.workspace);
       }
-      case 'codex.prompt':return handoffPrompt(c,data.id?this.reader.detail(data.id).task:null,terminalCommand(this.rt,this.home,c.workspace));
       case 'codex.open':return openCodex(this.env.codex,c.workspace);
       case 'codex.backup':return safeOpen(this.home,'recovery');
       case 'codex.link':

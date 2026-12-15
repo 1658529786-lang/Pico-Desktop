@@ -61,3 +61,45 @@
 .early-check button{white-space:nowrap}
 .stage>.early-check{margin:4px var(--padding) 8px;flex-shrink:0}
 @media(max-height:705px){.devices-empty{min-height:240px;padding-block:16px}.devices-empty .phone-art{width:96px;height:96px}.device-summary{gap:18px}.connect-cards>.card{padding-block:15px}}
+
+.device-summary{margin-block:-4px -3px}
+.review-devices{display:flex;flex-direction:column;gap:9px}
+.review-device{display:flex;align-items:center;gap:13px;padding:6px 16px 6px 9px;border:1px solid var(--edge);background:var(--layer);border-radius:12px}
+.review-device>svg{flex:none}
+.review-device b{font-size:14px;font-weight:600}
+.review-device p{font-size:12px;line-height:1.55;color:var(--sub);margin:3px 0 0;overflow-wrap:anywhere}
+.review-status{display:flex;gap:6px;align-items:center;padding:4px 8px;flex:none;border-radius:7px;font-size:12px;background:color-mix(in srgb,currentColor 9%,transparent)}
+.review-status .dot{background:currentColor}
+.review-device.online .review-status{color:var(--mint)}
+.review-device.offline .review-status{color:var(--coral)}
+.review-device.busy .review-status{color:var(--amber)}
+.review-device.checking .review-status{color:var(--sub)}
+@media(max-height:670px){
+  .review-device>svg{width:52px;height:52px}
+  .review-devices{gap:6px}
+}
+
+.device-choices{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.device-choices button{display:flex;align-items:center;gap:8px;padding:6px 13px 6px 7px;background:var(--layer);border:1px solid var(--edge);border-radius:10px;color:var(--body)}
+.device-choices button:hover{border-color:var(--line);background:var(--hover)}
+.device-choices button>svg{width:42px;height:42px}
+.device-choices i{margin-left:auto;width:16px;height:16px;border:1px solid var(--line);border-radius:5px;display:grid;place-content:center}
+.device-choices [aria-pressed=true]{border-color:var(--focus);background:color-mix(in srgb,var(--mint) 8%,var(--layer));color:var(--text)}
+.device-choices [aria-pressed=true] i{background:var(--mint-fill);border-color:transparent;color:#083e30}
+.device-correction{display:grid;gap:7px}
+.device-correction small{font-weight:400;margin-left:4px}
+.review-analysis{background:color-mix(in srgb,var(--mint) 7%,var(--card));border:1px solid color-mix(in srgb,var(--mint) 21%,var(--edge));padding:11px 14px;border-radius:10px}
+.review-analysis b{color:var(--mint)}
+.review-analysis p{margin:5px 0 0;overflow-wrap:anywhere;color:var(--body);line-height:1.7}
+.wechat-install{display:flex;align-items:center;gap:17px;background:var(--layer);border:1px solid var(--edge);border-radius:12px;padding:10px 18px}
+.wechat-install b{font-size:15px}
+.wechat-install p{margin:5px 0 0}
+.wechat-path{display:grid;gap:5px;font-size:12.5px;overflow-wrap:anywhere;line-height:1.6}
+.mini-check{display:grid;gap:12px;border:1px solid var(--edge);background:var(--layer);border-radius:12px;padding:15px 16px}
+.mini-check>div{display:flex;gap:12px 17px;flex-wrap:wrap}
+.mini-check span{display:inline-grid;grid-template-columns:auto 1fr;gap:3px 6px;align-items:center;font-size:12px}
+.mini-check i{height:6px;width:6px;border-radius:50%;background:var(--line)}
+.mini-check .ok i{background:var(--mint)}
+.mini-check .warn i{background:#e5a23d}
+.mini-check small{grid-column:2;color:var(--muted)}
+.mini-check p{font-size:12.5px;line-height:1.65;margin:0;overflow-wrap:anywhere}

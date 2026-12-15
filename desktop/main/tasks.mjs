@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {inside,scrub,hash} from './config.mjs';
 import {isId} from '../shared/schema.mjs';
+import {savedSelection,deviceFile,mergeSelection} from './device-review.mjs';
 import {requirementsFor} from './readiness.mjs';
 
 const time=value=>typeof value==='number'?value:Date.parse(value)||0;
@@ -188,6 +189,8 @@ export class ProjectReader {
           item.requirement=requirement?.value;
           item.report=report?.value;
           if(/^chat-prd-[a-f0-9]{64}$/.test(id)){
+            const choices=await this.file(join(folder,deviceFile),true,32768).catch(()=>null);
+            item.selection=savedSelection(choices?.value,id,item.requirement?.scope);
             const saved=await this.file(join(folder,'pico-run.json'),true,256*1024).catch(()=>null);
             if(saved?.value?.version===1&&saved.value.taskId===id&&['blocked','error','stopped','paused'].includes(saved.value.state)&&
               saved.at>=Math.max(requirement?.at||0,report?.at||0))item.background={state:saved.value.state,at:saved.at};
@@ -200,6 +203,11 @@ export class ProjectReader {
         } catch {item.issue='任务记录正在写入或格式异常，请稍后刷新。';}
       }
       const view=taskView(item);
+      if(item.selection?.adjusted){
+        view.autoNeeds=view.needs;
+        view.needs=mergeSelection(item.selection,view.needs);
+        view.deviceAnalysis=scrub(item.selection.analysis,this.config);
+      }
       if(item.background&&(item.background.state==='paused'?
         !['running','starting'].includes(view.status)&&!['queued','waiting'].includes(item.service?.status):
         ['idle','partial','review'].includes(view.status))&&

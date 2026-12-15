@@ -5,7 +5,9 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {executionEnv,runtimePaths,scrub,validateProject} from './config.mjs';
 import {listening} from './system.mjs';
 import {isId,iosPort} from '../shared/schema.mjs';
+import {mergeSelection,normalizeDevices,unionDevices} from './device-review.mjs';
 import {runPrd} from './qa-run.mjs';
+import {codexEnvironment,ensureLogin,invokeCodex} from './codex-run.mjs';
 const guard=fileURLToPath(new URL('./stop-service.cjs',import.meta.url));
 const finalStates=new Set(['finished','failed','blocked','stopped','error','paused']);
 const json=s=>{try{return JSON.parse(s);}catch{return null;}};
@@ -137,7 +139,33 @@ export class Jobs {
       this.runs.delete(job.id);Object.assign(job,result,{pid:null,stopping:false,pausing:false,note:'',phase:'done'});
       this.complete(job,state,output);resolve(job);
     };
-    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint}).then(async result=>{
+    const confirmDevices=input.deviceNeeds?async (plan,context)=>{
+      checkpoint();
+      const needs=await input.deviceNeeds(plan);
+      checkpoint();
+      const answer=await this.askDevices(job,control,plan,needs,progress,context);
+      checkpoint();
+      return answer;
+    }:undefined;
+    const authorizeIde=async details=>{
+      checkpoint();
+      const token=randomUUID(),signal=controller.signal;
+      let resolve;
+      const wait=new Promise(ok=>{resolve=ok;});
+      const abort=()=>resolve(false);
+      control.install={token,resolve};
+      signal.addEventListener('abort',abort,{once:true});
+      try{
+        progress({phase:'devices',role:'review',step:'等待授权安装微信开发者工具',note:'此操作仅用于本机小程序测试',
+          review:{kind:'wechat',token,...details}});
+        const answer=await wait;
+        checkpoint();
+        return answer;
+      }finally{
+        signal.removeEventListener('abort',abort);delete control.install;delete job.review;this.change();
+      }
+    };
+    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint,confirmDevices,authorizeIde}).then(async result=>{
       if(result.state==='paused'&&!result.taskId){
         if(!input.shelf)throw Error('暂时无法保存未登记的提测。');
         result.taskId=await input.shelf.saveDraft(input);
@@ -146,6 +174,57 @@ export class Jobs {
       complete(result);
     }).catch(e=>complete({state:'error',step:control.requested?'未能保存暂停进度':'提测中断',output:e.message,reason:'retry'}));
     return job.id;
+  }
+  async askDevices(job,control,plan,detected,progress,{saved,reconsider}){
+    const previous=control.confirmedDevices,signal=control.controller.signal;
+    const combined=unionDevices(previous?.detected||[],detected);
+    if(previous&&combined.every(n=>previous.detected.includes(n)||previous.needs.includes(n)))return previous;
+    const prior=previous||saved;
+    let choice={detected:combined,needs:mergeSelection(prior,combined),adjusted:!!prior?.adjusted,
+      analysis:prior?.analysis||'',note:prior?.note||''};
+    try{
+      for(;;){
+        signal.throwIfAborted();
+        const token=randomUUID();
+        let resolve;
+        const wait=new Promise(ok=>{resolve=ok;});
+        control.review={token,resolve};
+        const abort=()=>resolve(false);
+        signal.addEventListener('abort',abort,{once:true});
+        let answer;
+        try{
+          progress({phase:'devices',role:'review',step:'等待确认测试设备',note:'确认后开始测试，暂不运行将保留任务。',
+            review:{...choice,token,extra:!!previous,subject:plan.scope?.subject,environment:plan.scope?.environment}});
+          answer=await wait;
+        }finally{signal.removeEventListener('abort',abort);delete control.review;}
+        if(!answer&&!signal.aborted)this.pause(job.id);
+        signal.throwIfAborted();
+        if(answer===true){
+          control.confirmedDevices=choice;
+          return choice;
+        }
+        progress({step:'Codex 重新分析需求',note:'正在复核设备选择与任务拆解',
+          review:{...job.review,analyzing:true,needs:answer.needs}});
+        choice=await reconsider(choice,answer);
+      }
+    }finally{delete control.review;delete job.review;this.change();}
+  }
+  confirmInstall({id,token,approved}){
+    const job=this.items.get(id),control=this.runs.get(id);
+    if(this.draining||!job||job.finished||job.stopping||job.pausing||!control?.install||
+      control.install.token!==token||typeof approved!=='boolean')throw Error('本次安装请求已结束，请重新检测。');
+    const {resolve}=control.install;delete control.install;resolve(approved);
+    return true;
+  }
+  confirmDevices({id,token,approved,needs,note},edit=false){
+    const control=this.runs.get(id),job=this.items.get(id);
+    if(this.draining||!job||job.finished||job.stopping||job.pausing||!control?.review||
+       control.review.token!==token||!edit&&typeof approved!=='boolean')throw Error('设备确认已失效，请查看当前任务。');
+    if(edit&&(typeof note!=='string'||note.length>1000||note.includes('\0')))throw Error('请输入不超过 1000 字的补充说明。');
+    const answer=edit?{needs:normalizeDevices(needs),note}:approved;
+    const review=control.review;delete control.review;
+    review.resolve(answer);
+    return true;
   }
   async start(input) {
     const c=this.config;
@@ -212,6 +291,32 @@ export class Jobs {
     };
     execute().catch(e=>this.complete(job,job.stopping?'stopped':'error',e.message));
     return job.id;
+  }
+  async consult({bin,prompt,target,message}){
+    const config=this.config,cwd=await validateProject(config.workspace);
+    const relay=!!target,kind=relay?'codexRelay':'codexReview';
+    if(relay&&this.active.some(j=>j.type===kind))throw Error('已有交接消息正在处理，请等待结果。');
+    return this.external(kind,relay?'Codex 会话交接':'Codex 只读核对',async progress=>{
+      const signal=AbortSignal.timeout(300000);
+      const options={bin,env:bin?codexEnvironment(this.rt,config,bin):{},cwd,config,signal,progress};
+      try{
+        await ensureLogin(options);
+        const calls=[];
+        const output=await invokeCodex({...options,prompt,readOnly:true,
+          observe:item=>{if(item.type==='mcp_tool_call'&&item.tool==='send_message')calls.push(item);},
+          progress:patch=>progress({...patch,step:relay?'核对接收方与投递结果':'只读核对本地项目'})});
+        if(relay){
+          const [call]=calls;
+          if(calls.length!==1||call?.arguments?.to!==target.id||call.arguments.text!==message||
+            (call.arguments.delivery||'queue')!=='queue'||call.status!=='completed'||!call.result||call.error||
+            call.result.isError||call.result.is_error)
+            return {state:'blocked',pid:null,output:'未能核实入队结果。请核对目标会话后再操作，Pico 不会重复发送。'};
+        }
+        return {output,pid:null,step:relay?'已调用消息工具，请核对接收结果':'已核对'};
+      }catch(e){
+        return {state:'blocked',pid:null,output:(signal.aborted?'Codex 等待超时。':e.message)+(relay?' 请先核对目标会话，避免重复发送。':'')};
+      }
+    });
   }
   async external(type,label,work) {
     const job=await this.begin({type,label,state:'running'});

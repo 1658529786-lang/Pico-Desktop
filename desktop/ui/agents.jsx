@@ -111,13 +111,11 @@ export function SessionDetail({session}){
     {!!r.unpriced&&<Note>有 {format(r.unpriced)} tokens 暂未定价。</Note>}
   </Modal>;
 }
-export function Codex({id,prompt,target}){
-  const {state:s,act,notify,copy}=useApp(),link=s.link||{};
-  const [text,write]=useState(prompt||''),[selected,choose]=useState(target||''),[pending,wait]=useState('');
+export function Codex({target}){
+  const {state:s,act,open}=useApp(),link=s.link||{};
+  const [text,write]=useState(''),[selected,choose]=useState(target||''),[pending,wait]=useState('');
   const [feedback,info]=useState(''),[error,fail]=useState('');
   const [checks,setChecks]=useState(null);
-  const fetch=useRequest(()=>api('codex.prompt',{id}),[id],{disabled:!!prompt});
-  useEffect(()=>{if(fetch.data)write(fetch.data);},[fetch.data]);
   const sessions=s.agent.sessions.filter(a=>a.source==='codex'&&a.sameProject);
   const perform=async (key,data={})=>{
     fail('');info('');wait(key);
@@ -127,13 +125,14 @@ export function Codex({id,prompt,target}){
       setChecks(null);
       if(key==='repair')info('已备份并重新创建接入配置。请重新载入 Codex 后再次检查。');
       else if(key==='link')info(data.on?'已写入项目配置。请在 Codex 中信任该项目并重新载入。':'已移除本应用管理的接入配置。');
-      else if(r)info(r);
+      else if(r){info(r);if(key==='queue')write('');}
     }catch(e){if(e.message!=='已取消')fail(e.message);}finally{wait('');}
   };
-  return <Modal title="交给 Codex" icon={SquareTerminal} subtitle={id||'在选定的项目与会话中继续工作'} width={705} footer={<>
-    <CopyBtn small={false} text={text} label="复制指令"/><div className="spacer"/>
-    {s.env.codex?<><Btn primary={!selected} busy={pending==='open'} disabled={!!pending||!text} icon={ArrowUpRight} onClick={async()=>{if(await copy(text))perform('open');}}>复制并打开 Codex</Btn>
-      {!!selected&&<Btn primary icon={Send} busy={pending==='queue'} disabled={!!pending||!text.trim()||!sessions.some(r=>r.id===selected)} onClick={()=>perform('queue',{id:selected,text})}>确认入队…</Btn>}</>:
+  return <Modal title={target?'发送到 Codex 会话':'Codex 项目接入'} icon={SquareTerminal} subtitle={target?'仅向所选项目会话排队发送一次':'管理当前项目连接与本机检测'} width={705} footer={<>
+    {s.env.codex?<><Btn busy={pending==='open'} disabled={!!pending} icon={ArrowUpRight} onClick={()=>perform('open')}>打开 Codex</Btn>
+      <div className="spacer"/>
+      {target?<Btn primary icon={Send} busy={pending==='queue'} disabled={!!pending||!text.trim()||!sessions.some(r=>r.id===selected)} onClick={()=>perform('queue',{id:selected,text})}>确认入队…</Btn>:
+        <Btn primary disabled={!!pending} icon={ArrowRight} onClick={()=>open('intake')}>新建提测</Btn>}</>:
       <Btn primary icon={Download} onClick={()=>act('site',{id:'codex'})}>获取 Codex</Btn>}</>}>
     <div className="codex-block"><div className="row"><Provider id="codex" size={22}/><b>app自动化</b><span className="spacer"/>
       <span className={cn('row sub',s.env.codex&&'mint')}><Dot kind={s.env.codex?'mint':'amber'}/>{s.env.codex?'已检测到 Codex CLI':'待连接 Codex'}</span></div>
@@ -148,11 +147,11 @@ export function Codex({id,prompt,target}){
         {checks.map(row=><div key={row.name}><span className="row"><Dot kind={row.ok===null?'muted':row.ok?'mint':'amber'}/>{row.name}</span><span className={row.ok===false?'amber':'sub'}>{row.detail}{row.log&&<small>日志 · {row.log}</small>}</span></div>)}
       </div>}</div>
     {link.error&&<Note kind="amber">{link.error}</Note>}
-    <Field label="给 Codex 的指令" info={<small>可编辑</small>}><textarea rows="6" aria-label="给 Codex 的指令" value={text} maxLength="10000" onChange={e=>write(e.target.value)} placeholder="正在准备项目指令…"/></Field>
-    {s.env.codex&&sessions.length>0&&<Field label="目标会话" help="只列出当前目录的近期 Codex 会话。选择后仍需在系统对话框中确认发送。">
-      <Select aria-label="目标会话" value={selected} onChange={choose} options={[['','手动粘贴到 Codex'],...sessions.map(a=>[a.id,a.name+' · '+a.id.slice(-6)])]}/></Field>}
-    {feedback?<Note kind="mint">{feedback}</Note>:<Note>在 Codex 中登录并打开上方项目，信任后重新载入配置。复制指令后可粘贴到项目聊天中继续。跨 Agent 交接还需启用 Pico HUD 的 Codex 插件。</Note>}
-    {(error||fetch.error)&&<Note kind="coral">{error||fetch.error}</Note>}
+    {target&&<><Field label="目标会话" help="仅显示当前项目的 Codex 会话。">
+      {sessions.some(a=>a.id===selected)?<Select aria-label="目标会话" value={selected} onChange={choose} options={sessions.map(a=>[a.id,a.name+' · '+a.id.slice(-6)])}/>:<Note kind="amber">所选会话已离线，请重新选择。</Note>}</Field>
+      <Field label="发送内容"><textarea rows="5" aria-label="发送内容" value={text} maxLength="10000" onChange={e=>write(e.target.value)} placeholder="写下发给此会话的消息…"/></Field></>}
+    {feedback?<Note kind="mint">{feedback}</Note>:!target&&<Note>首次使用请登录 Codex 并信任当前项目。日常提测只需提供 PRD，点击「运行」后由 Pico 自动分发和跟进。</Note>}
+    {error&&<Note kind="coral">{error}</Note>}
     <div className="row wrap"><button className="link" onClick={()=>act('site',{id:'mcp'})}>查看 MCP 使用说明 <ArrowUpRight size={13}/></button><span className="spacer"/>
     {link.cli&&<CopyBtn text={link.cli} label="复制 CLI 入口"/>}</div>
   </Modal>;
@@ -163,20 +162,25 @@ export function Relay({text='',prefer=''}){
   const [q,set]=useState(prefer),[id,choose]=useState(''),[body,write]=useState(text);
   const rows=(req.data||[]).filter(r=>[r.client,r.name,r.project].join(' ').toLowerCase().includes(q.toLowerCase()));
   const selected=rows.find(r=>r.id===id&&r.reachable!==false);
+  const [sending,wait]=useState(false);
   const next=async()=>{
-    const prompt=await act('agent.route',{id,text:body});
-    if(prompt)open('codex',{prompt});
+    if(sending||!selected)return;
+    wait(true);
+    try{
+      const jobId=await act('agent.route',{id,text:body});
+      if(jobId)open('job',{id:jobId});
+    }finally{wait(false);}
   };
   return <Modal icon={MessagesSquare} title="跨 Agent 交接" subtitle="由真实的 Codex 会话通过 Pico HUD 转交消息" width={675} footer={<>
-    <CopyBtn text={body} label="复制内容"/><span className="spacer"/>
-    <Btn primary disabled={!body.trim()||!selected} icon={ArrowRight} onClick={next}>在 Codex 中核对</Btn></>}>
+    <span className="spacer"/>
+    <Btn primary busy={sending} disabled={sending||!body.trim()||!selected} icon={Send} onClick={next}>通过 Codex 发送</Btn></>}>
     <div className="row"><SearchBox value={q} onChange={set} placeholder="搜索接收方、项目或会话"/><div className="spacer"/><Btn small icon={RefreshCw} busy={req.busy} disabled={!s.agent.online} onClick={req.reload}>刷新</Btn></div>
     {rows.length?<div className="target-list">{rows.map(r=><button className={cn('row',r.id===id&&'selected')} key={r.id} onClick={()=>choose(r.id)} disabled={r.reachable===false} title={r.reason||r.id}>
       <div className="grow"><strong className="ellipsis">{r.name}</strong><div className="sub ellipsis">{[r.client,r.project,r.id.slice(-8)].filter(Boolean).join(' · ')}</div></div>
       {r.id===id?<Check size={17} className="mint"/>:<span className="sub">{r.reachable===false?'不可达':labelStatus(r.state)}</span>}</button>)}</div>:
-      <Empty compact title={req.busy?'正在查询可达会话…':'没有匹配的接收方'} desc={req.error||'请检查 Pico HUD 的消息设置，启动目标 Agent 并允许接收消息。也可直接复制内容。'}>
+      <Empty compact title={req.busy?'正在查询可达会话…':'没有匹配的接收方'} desc={req.error||'请检查 Pico HUD 的消息设置，启动目标 Agent 并允许接收消息。'}>
       <Btn small icon={ArrowUpRight} onClick={()=>act('agent.open')}>插件与设置</Btn></Empty>}
     <Field label="交接内容" info={<small>请先检查敏感信息</small>}><textarea rows="6" aria-label="交接内容" value={body} onChange={e=>write(e.target.value)} maxLength={9000} placeholder="交代目标、范围、证据和期望的回执…"/></Field>
-    <Note>先生成交接指令，再由选定的 Codex 会话核对接收方并发送。此页不会直接发信。</Note>
+    <Note>确认后，Pico 会在后台调用 Codex 核对接收方并排队发送一次。可在本地执行记录中查看结果。</Note>
   </Modal>;
 }

@@ -151,7 +151,7 @@ function applyDisplay() {
     {label:'偏好设置',click:open('settings')},{type:'separator'},{label:'退出 Pico',click:()=>void requestQuit()},
   ]));
 }
-let notice,noticeKey,updateNotice,announcedUpdate;
+let notice,noticeKey,updateNotice,announcedUpdate,deviceRequest;
 function emit(state){
   if(!ready||closing)return;
   if(state.updates?.state==='ready'&&!state.updates.blocker&&state.updates.available!==announcedUpdate&&Notification.isSupported()){
@@ -160,7 +160,13 @@ function emit(state){
     updateNotice.on('click',()=>showMain({page:'settings',tab:'updates'}));updateNotice.show();
   }
   if(tray)tray.setToolTip('Pico · '+state.devices.filter(x=>x.online).length+' 台在线 · '+state.tasks.filter(t=>t.status==='running').length+' 个任务执行中');
-  if(state.advisory&&state.advisory.key!==noticeKey){
+  const review=state.jobs?.find(j=>j.review)?.review;
+  if(review&&review.token!==deviceRequest){
+    deviceRequest=review.token;
+    if(!main?.isVisible()||main.isMinimized())showMain();
+    else if(!main.isFocused())main.flashFrame(true);
+  }
+  if(!review&&state.advisory&&state.advisory.key!==noticeKey){
     noticeKey=state.advisory.key;
     if((!main?.isVisible()||main.isMinimized())&&Notification.isSupported()){
       const id=state.advisory.id;

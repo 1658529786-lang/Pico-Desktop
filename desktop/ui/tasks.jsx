@@ -121,7 +121,7 @@ export function Intake({reason}){
     draft.current={...form};wait(true);
     try{const id=await job({type:registerOnly?'intake':'codexTest',body});if(id&&draft.current)draft.current.jobId=id;}finally{wait(false);}
   }
-  return <Modal title="新建提测" icon={FileText} subtitle="放入 PRD，Pico 将调用 Codex 在后台运行。" width={702} footer={<>
+  return <Modal title="新建提测" icon={FileText} subtitle="提供 PRD 后点「运行」，Pico 会调用 Codex、自动派单并汇总回执。" width={702} footer={<>
     <Btn ghost onClick={discard} disabled={pending}>取消</Btn><div className="spacer"/>
     <Btn icon={Play} primary busy={pending} disabled={!ready} onClick={()=>submit()}>运行</Btn></>}>
     <div className={cn('prd-composer',drop&&'dragging')} onDragOver={e=>{e.preventDefault();highlight(true);}}
@@ -200,7 +200,7 @@ export function TaskDetail({id}){
   </Modal>;
   return <Modal side title={t.title} subtitle={t.id} width={665} footer={<><Btn ghost small icon={FolderOpen} onClick={()=>act('open',{kind:'task',id})}>任务目录</Btn>
     <Btn ghost small icon={pinned?PinOff:Pin} onClick={()=>pref({pinnedTask:pinned?'':id})}>{pinned?'取消固定':'固定到桌面'}</Btn><div className="spacer"/>
-    <Btn icon={SquareTerminal} small onClick={()=>open('codex',{id})}>交给 Codex</Btn>
+    {!id.startsWith('chat-prd-')&&<Btn icon={SquareTerminal} small onClick={()=>job({type:'codexReview',taskId:id})}>Codex 核对</Btn>}
     {id.startsWith('chat-prd-')&&!external&&<Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':t.status==='paused'||data?.background?'继续运行':'运行'}</Btn>}</>}>
     <div className="row task-summary"><Ring size={61} stroke={4.5} value={p} color={tone(t.status)} busy={p===null&&active(t)}><b>{p===null?'—':p+'%'}</b></Ring>
       <div className="grow"><div className="row"><Status value={t.status}/><Scope task={t} full/></div><p className="selectable">{t.step}</p></div>
@@ -208,7 +208,7 @@ export function TaskDetail({id}){
     {external&&<Note>此任务由其他操作、执行聊天或服务控制。请先在原入口处理，再移入回收站。</Note>}
     {t.status==='paused'&&<Note>已保留任务编号和回执。继续时会先核对进度，再处理剩余步骤。</Note>}
     <DeviceCheck task={t}/>
-    {!!t.gapCount&&<Note kind="amber">还有 {t.gapCount} 处原文待核对。请在验收项中查看，交给 Codex 补充适用范围和预期。</Note>}
+    {!!t.gapCount&&<Note kind="amber">还有 {t.gapCount} 处原文待核对。Codex 运行时会先核对原文，在「验收项」中可查看详情。</Note>}
     <Tabs className="full" value={tab} options={opts} onChange={choose}/>
     {req.error&&<Note kind="amber">{req.error}</Note>}
     {tab==='criteria'&&data?.gaps?.some(Boolean)&&<Card><CardTitle>待核对原文</CardTitle><p className="selectable preview-text">{data.gaps.filter(Boolean).join('\n')}</p></Card>}
@@ -220,7 +220,7 @@ export function TaskDetail({id}){
       <CardTitle>常用操作</CardTitle><div className="action-grid">{commands.map(([type,label,Icon])=><Btn icon={Icon} key={type} onClick={()=>job({type,taskId:id})}>{label}</Btn>)}</div>
       {data.dispatches.length>0&&<><CardTitle more="全部派单" onMore={()=>choose('queue')}>最新进展</CardTitle><DispatchRows items={data.dispatches.slice(0,4)}/></>}
       {!!data.criteria.length&&<><CardTitle more="全部验收项" onMore={()=>choose('criteria')}>验收范围</CardTitle><p className="preview-text selectable">{data.criteria.slice(0,3).map(x=>x.text).join('\n')}</p></>}
-      </>:tab==='queue'?<>{data.dispatches.length?<DispatchRows items={data.dispatches}/>:<Empty icon={ListTree} title="暂无派单" desc="在 Codex 中准备上下文包后，派单进度会显示在这里。"/>}
+      </>:tab==='queue'?<>{data.dispatches.length?<DispatchRows items={data.dispatches}/>:<Empty icon={ListTree} title="暂无派单" desc="运行后，Pico 会自动分发已就绪的团队派单，收到回执后继续下一张。"/>}
         {!!data.history.length&&<><CardTitle icon={History}>历次派单</CardTitle><DispatchRows items={data.history}/></>}</>:
       tab==='criteria'?data.criteria.length?<div className="line-items selectable">{data.criteria.map((r,i)=><div key={i}><div className="row"><b>{r.id||i+1}</b><span className="sub">{channel(r.channel)} · {r.verification}</span></div><p>{r.text}</p></div>)}</div>:<Empty title="未登记独立验收项"/>:
       tab==='runs'?data.runs.length?<><div className="line-items">{data.runs.slice(0,limit).map(r=><div key={r.id}>
@@ -261,6 +261,16 @@ function ConnectionResult({job:j,text,device}){
     {text&&<details><summary>技术详情</summary><TextResult text={text}/></details>}
   </div>;
 }
+function MiniCheck({check}){
+  const {stage,message}=check;
+  const titles={discover:'查找微信开发者工具',checking:'检查小程序环境',connecting:'验证调试连接',
+    repair:'Codex 正在检查环境',ready:'小程序环境可用',attention:'小程序环境待处理',skipped:'暂未安装开发者工具'};
+  return <div className="mini-check" role="status"><b>{titles[stage]}</b>
+    <div>{[['ide','开发工具'],['python','Minium'],['source','前端版本'],['login','微信登录'],['runtime','调试连接']].map(([key,label])=>
+      <span key={key} className={check[key]||''}><i/>{label}<small>{check[key]==='ok'?'通过':check[key]==='warn'?'待处理':'待查'}</small></span>)}</div>
+    {message&&<p>{message}</p>}
+  </div>;
+}
 export function JobDetail({id}){
   const {state:s,open,dismiss,act,job}=useApp();
   const j=s.jobs.find(x=>x.id===id),live=active(j);
@@ -276,15 +286,17 @@ export function JobDetail({id}){
       {live&&j?.daemon&&<Btn danger busy={j.stopping} icon={Square} onClick={()=>act('stop',{id})}>停止服务</Btn>}
       {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
       {ready&&<Btn icon={ListChecks} onClick={()=>open('task',{id:j.taskId})}>任务详情</Btn>}
-      {ready&&isNew&&<Btn ghost icon={SquareTerminal} onClick={()=>open('codex',{id:j.taskId})}>交给 Codex</Btn>}
       {ready&&!live&&(isNew||auto&&j.state!=='finished')&&<Btn primary icon={Play} onClick={()=>job({type:'codexTest',taskId:j.taskId})}>{isNew?'运行':'继续运行'}</Btn>}</>}>
     {j?<><div className="row"><Status value={j.state}/><span className="sub grow">{j.step||j.note||(j.daemon&&live?'常驻服务':'')}</span>
       {pct!=null&&<b>{pct}%</b>}{j.finished?<small>用时 {Math.max(.1,(j.finished-j.started)/1000).toFixed(1)} 秒</small>:<small>{elapsed(j.started)}</small>}</div>
     {auto&&<CodexFlow job={j} live={live}/>}
+    {auto&&!!j.dispatchCount&&<div className="row sub" role="status"><Workflow size={14}/>已自动分发 {j.dispatchCount} 张派单 · 已收到 {j.receivedCount||0} 份回执</div>}
     {j.step&&j.note&&<span className="sub">{j.note}</span>}
+    {auto&&j.deviceAnalysis&&<div className="review-analysis"><b>设备复核</b><p>{j.deviceAnalysis}</p></div>}
+    {auto&&j.miniCheck&&<MiniCheck check={j.miniCheck}/>}
     {live&&<Bar value={pct} indeterminate={pct===null} color={tone(j.state)}/>}
     {output.error&&<Note kind="coral">{output.error}</Note>}
-    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>{j.pausing?'正在保存进度，已领取的派单完成后暂停。可以关闭此面板。':'暂停后可以继续。已领取的派单会先完成，原始材料和回执均会保留。'}</div>:['checkAndroid','checkIos'].includes(j.type)?
+    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>{j.pausing?'正在保存进度，已领取的派单完成后暂停。可以关闭此面板。':'Pico 正在后台运行，可关闭面板。已就绪的派单将逐张执行并自动汇总。'}</div>:['checkAndroid','checkIos'].includes(j.type)?
       <ConnectionResult job={j} text={output.data} device={s.devices.find(d=>d.id===j.device)}/>:
       auto&&output.data?<Reply text={output.data}/>:<TextResult text={output.data} empty={live?(j.daemon&&j.state==='running'?'服务已启动，等待客户端连接。':'正在执行…'):'正在读取输出…'}/>}
     {(isNew||auto)&&ready&&<DeviceCheck task={ready} compact/>}

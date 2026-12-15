@@ -5,8 +5,9 @@ import {join, resolve, relative, isAbsolute, dirname, delimiter} from 'node:path
 import {randomUUID, createHash} from 'node:crypto';
 import {homedir} from 'node:os';
 import {defaults, spec, groups, validPort, isId} from '../shared/schema.mjs';
-import {wechatDirectory,hbuilderDirectory,browserCandidates} from '../shared/local-tools.mjs';
+import {wechatDirectory,hbuilderDirectory,browserCandidates,wechatVersion,isPinnedIde} from '../shared/local-tools.mjs';
 import {verifiedDir} from './note-policy.mjs';
+import {loginKeys,usernameKeys,legacyLogin,webAccounts} from '../shared/web-accounts.mjs';
 
 export const powershell = join(process.env.SystemRoot || process.env.WINDIR || join(process.env.SystemDrive || resolve('/'),'Windows'), 'System32/WindowsPowerShell/v1.0/powershell.exe');
 export const hash = data => createHash('sha256').update(data).digest('hex');
@@ -56,6 +57,10 @@ export async function loadConfig(home) {
   if (!doc) return null;
   if (doc.version !== 1 || !doc.options?.workspace || !Array.isArray(doc.options.enabled)) throw new Error('无法读取配置版本。原设置已保留。');
   const secrets = await decrypt(doc.vault);
+  // v1.0.3 used a single token username for QA and an already encrypted
+  // staging password. Keep its old pairing limited to staging only.
+  if(secrets[legacyLogin[1]]&&!secrets[legacyLogin[2]]&&secrets.AUTOMATED_TEST_TOKEN_USERNAME)
+    secrets[legacyLogin[2]]=secrets.AUTOMATED_TEST_TOKEN_USERNAME;
   return personal({...defaults, ...doc.options, values:{...doc.options.values,...secrets}},home);
 }
 // Preserve encrypted settings verbatim before changing any persisted paths.
@@ -126,7 +131,8 @@ export function normalize(input, current = null) {
     let v=Object.hasOwn(o.values,k) ? o.values[k] : changed ? '' : current?.values[k] || '';
     if (v===null || v==='') continue;
     if (typeof v!=='string' || v.length>16384 || /[\r\n\0]/.test(v)) throw new Error(label+' 含有无效字符。');
-    if(type!=='secret' || k==='GITLAB_PAT') v=v.trim();
+    if(type!=='secret' || k==='GITLAB_PAT'||usernameKeys.has(k)) v=v.trim();
+    if(loginKeys.has(k)&&!v.trim())continue;
     if(!v) continue;
     if(type==='port'&&!validPort(v)) throw new Error(label+' 应为 1 至 65535。');
     if(type==='flag'&&!['0','1'].includes(v)) throw new Error(label+' 的开关无效。');
@@ -142,6 +148,14 @@ export function normalize(input, current = null) {
     if(k==='TEST_IPHONE_UDID'&&!/^[A-Za-z0-9-]{4,80}$/.test(v))throw Error('请核对 iPhone UDID，或从设备卡片选择。');
     values[k]=v;
   }
+  // A replacement username must never silently inherit a different identity's password.
+  for(const a of webAccounts){
+    if(!changed&&current?.values[a.username]&&values[a.username]!==current.values[a.username]&&
+       !Object.hasOwn(o.values,a.password))delete values[a.password];
+    if(a.id==='yc.consumer-admin.shared'&&[a.username,a.password].some(k=>Object.hasOwn(o.values,k))){
+      delete values[legacyLogin[1]];delete values[legacyLogin[2]];
+    }
+  }
   o.values=values;
   if(changed) o.pinnedTask='';
   return o;
@@ -151,6 +165,11 @@ export async function saveConfig(home, config) {
   const secret=Object.fromEntries(options.saved.map(k=>[k,config.values[k]]));
   delete options.saved;
   const vault = Object.keys(secret).length ? (await dpapi('Protect',Buffer.from(JSON.stringify(secret)))).toString('base64') : '';
+  if(existsSync(join(home,'本地数据','web-login'))){
+    const {discardChangedLogins}=await import('./web-login.mjs');
+    const before=await loadConfig(home).catch(()=>null);
+    await discardChangedLogins(home,before,config);
+  }
   await atomic(configFile(home),JSON.stringify({version:1,options,vault},null,2));
 }
 export async function validateProject(dir) {
@@ -260,12 +279,15 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
     PYTHONNOUSERSITE:'1',LOCALE:'zh-CN',NO_COLOR:'1',APPIUM_SKIP_CHROMEDRIVER_INSTALL:'1'};
   for(const [k,v] of Object.entries(inherits)) if(v) env[k]=v;
   for(const [k,{group}] of spec) {
-    if(group==='gitlab'||!config.enabled.includes(group)) continue;
+    if(group==='gitlab'||loginKeys.has(k)||!config.enabled.includes(group)) continue;
     const value=config.values[k] ?? base[k];
     if(value!==undefined && value!=='') env[k]=value;
   }
   if(config.personalDir){
     env.PICO_DATA_DIR=config.personalDir;
+    const managedIde=join(config.personalDir,'本地数据','wechat',wechatVersion);
+    if(!isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR)&&isPinnedIde(managedIde))env.QA_WECHAT_DEVTOOLS_DIR=managedIde;
+    if(!kind||['agent','mcp','service'].includes(kind))env.PICO_LOGIN_MODULE=new URL('./web-login.mjs',import.meta.url).href;
     if(existsSync(join(config.personalDir,'.pico-data.json'))){
       env.PICO_LOCAL_STORE=join(config.personalDir,'本地数据');
       env.TEST_DATA_POOL_DIR ||= join(env.PICO_LOCAL_STORE,'test-data');

@@ -18,7 +18,7 @@ const starter=['agent.mjs','AGENTS.md','TESTING.md','qa-service.mjs','regression
 const files=['assets/mark.svg','Pico-使用指南.md','PUBLIC.md','package.json','package-lock.json',
   ...scripts.map(x=>'scripts/'+x),...runtime.map(x=>'runtime/'+x),...starter.map(x=>'starter/'+x)];
 const rules={
-  main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:local-tools\.mjs|schema\.mjs|update-key\.json)$/,
+  main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:local-tools\.mjs|web-accounts\.mjs|schema\.mjs|update-key\.json)$/,
   ui:/^(?:index\.html|[a-z][a-z0-9-]*\.(?:css|jsx))$/
 };
 for(const [dir,re] of Object.entries(rules)){

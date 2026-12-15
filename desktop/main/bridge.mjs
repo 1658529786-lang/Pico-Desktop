@@ -29,11 +29,17 @@ async function main(){
     const sync=team.init().then(()=>team.sync()).catch(()=>{});
     await Promise.race([sync,new Promise(ok=>{timer=setTimeout(ok,2400);})]);clearTimeout(timer);
   }
-  if(config.enabled.includes('mini')&&!config.values.QA_WECHAT_DEVTOOLS_DIR&&process.env.PICO_CONNECTION_CHECK!=='1'){
+  if((process.env.PICO_MINI_PROFILE||config.enabled.includes('mini')&&!config.values.QA_WECHAT_DEVTOOLS_DIR)&&process.env.PICO_CONNECTION_CHECK!=='1'){
     const {discoverWechat}=await import('../shared/local-tools.mjs');
     await discoverWechat();
   }
   const env=executionEnv(rt,config,process.env,kind);
+  if(['agent','mcp'].includes(kind)&&/^chat-prd-[a-f0-9]{64}$/.test(process.env.PICO_APPROVED_PRODUCTION))
+    env.PICO_APPROVED_PRODUCTION=process.env.PICO_APPROVED_PRODUCTION;
+  if(process.env.PICO_MINI_PROFILE&&['agent','mcp'].includes(kind)){
+    const {applyMiniSession}=await import('./mini-runtime.mjs');
+    if(!await applyMiniSession({home,config,env}))env.PICO_MINI_RECHECK='1';
+  }
   const target={agent:'agent.mjs',service:'qa-service.mjs',mcp:'regression-mcp.mjs',dms:'regression-mcp.mjs',
     appium:'work/start-appium-http.mjs',data:'work/test-data-cli.mjs',android:'work/check-android-connection.mjs'};
   const command=kind==='ios'?env.HOSPITAL_IOS_INSPECTOR_PYTHON:process.execPath;
