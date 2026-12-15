@@ -4,6 +4,7 @@ import {atomic,readJson} from './config.mjs';
 import {PublicReader} from './github-updates.mjs';
 import {prepareDelta,cleanParts} from './delta.mjs';
 import {verifyManifest,shaFile,newer,isVersion} from './release.mjs';
+import {archivedVersions,notesFor} from './release-notes.mjs';
 
 const absent=e=>{if(e.code!=='ENOENT')throw e;return undefined;};
 async function localFile(path) {
@@ -83,7 +84,18 @@ export class Updates {
   close(){this.closed=true;clearInterval(this.interval);clearTimeout(this.startTimer);this.controller?.abort();}
   snapshot(){
     const {auto,lastChecked}=this.config;
-    return {version:this.version,auto,lastChecked,...this.progress,busy:!!this.busy,
+    const {available}=this.progress;
+    if(this.archive?.[0].version!==this.version){
+      const previous=archivedVersions.filter(v=>newer(this.version,v)).sort((a,b)=>newer(a,b)?-1:1);
+      this.archive=[this.version,...previous].map(version=>({version,items:notesFor(version)}));
+    }
+    const releases=[...this.archive];
+    // Never attach notes for an earlier download to a new target, even on a failed recheck.
+    const offer=this.candidate?.version===available?this.candidate:this.offer;
+    if(available&&offer?.version===available&&newer(available,this.version)){
+      releases.unshift({version:available,items:offer.notes??notesFor(available)});
+    }
+    return {version:this.version,auto,lastChecked,...this.progress,releases,busy:!!this.busy,
       blocker:this.progress.state==='ready'?this.blocker():''};
   }
   set(patch){
@@ -110,6 +122,7 @@ export class Updates {
       await unlink(receipt).catch(absent);
       return;
     }
+    this.offer=meta;
     // The receipt only covers a previous comparison. After a failed install
     // or paused scan, repeat that comparison before offering another restart.
     if(this.config.paused===meta.version)return;
@@ -155,6 +168,7 @@ export class Updates {
         }
         if(!meta.delta)throw Error('新版本缺少增量索引，已停止下载。');
         signal.throwIfAborted();
+        this.offer=meta;
         // Only a newer, signed stable release can generate a system notification.
         // A paused version stays quiet even on the next automatic check.
         if(this.config.auto&&this.config.paused!==available){

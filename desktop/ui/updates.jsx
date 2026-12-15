@@ -1,12 +1,30 @@
 import React,{useState} from 'react';
-import {CheckCircle2,CloudDownload,Pause,Play,RefreshCw,RotateCw,ShieldCheck,PackageCheck} from 'lucide-react';
-import {AppLogo,Bar,Btn,Note,Toggle,fmtTime,useApp} from './core.jsx';
+import {CheckCircle2,CloudDownload,FileText,Pause,Play,RefreshCw,RotateCw,ShieldCheck,PackageCheck} from 'lucide-react';
+import {AppLogo,Bar,Btn,Note,Select,Tabs,Toggle,fmtTime,useApp} from './core.jsx';
 
 const units=['B','KB','MB','GB'];
 const formatSize=n=>{
   const unit=n>0?Math.min(3,Math.floor(Math.log(n)/Math.log(1024))):0;
   return (n/1024**unit).toLocaleString('zh-CN',{maximumFractionDigits:1})+' '+units[unit];
 };
+function ReleaseNotes({releases}){
+  const [selected,select]=useState(releases[0].version);
+  const {version,items}=releases.find(r=>r.version===selected)||releases[0];
+  const options=releases.map(r=>[r.version,r.version]);
+  return <section className="release-notes" aria-label="更新内容">
+    <div className="row">
+      <FileText size={17}/><h3>更新内容</h3><div className="spacer"/>
+      {options.length===1?<span className="sub">{version}</span>:
+        options.length<=3&&options.every(([v])=>v.length<=9)?
+        <Tabs aria="查看版本" options={options} value={version} onChange={select}/>:
+        <Select aria-label="查看版本" options={options} value={version} onChange={select}/>}
+    </div>
+    <div className="release-copy selectable" aria-live="polite" aria-atomic="true">
+      {items.length===1?<p>{items[0]}</p>:
+        <ul>{items.map((item,i)=><li key={i}>{item}</li>)}</ul>}
+    </div>
+  </section>;
+}
 export function SoftwareUpdates({dirty}){
   const {state,act,go}=useApp();
   const u=state.updates;
@@ -60,6 +78,7 @@ export function SoftwareUpdates({dirty}){
         <p>{u.pauseCount?'当前派单结束后再更新。重启后可在任务中心继续提测。':'重启后可在「设备与进程」重新启动服务。'}</p></div>
       <button className="link" onClick={()=>go('tasks')}>查看任务</button>
     </div>:<p>重启前会断开本机 HUD 连接。设置、附件和报告会保留。</p>)}
+    {u.releases?.length>0&&<ReleaseNotes key={u.releases[0].version} releases={u.releases}/>}
     <div className="update-options">
       <div className="setting-row">
         <CloudDownload size={18}/><div className="grow"><strong>自动检查并下载</strong>

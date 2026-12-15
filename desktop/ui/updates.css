@@ -13,6 +13,18 @@
 .update-plan>svg{color:var(--sub);margin-right:4px}
 .update-plan p{margin-top:4px}
 .update-plan .link{white-space:nowrap}
+.release-notes{min-width:0;padding:1px 1px 17px;border-bottom:1px solid var(--edge)}
+.release-notes>.row{gap:11px;flex-wrap:wrap}
+.release-notes>.row>svg{color:var(--sub);margin-right:4px}
+.release-notes h3{font-size:13px}
+.release-notes .tabs button{min-height:25px;font-size:12px;font-variant-numeric:tabular-nums}
+.release-notes .select{width:auto;min-width:108px}
+.release-notes .select select{height:30px;font-size:12px}
+.release-copy{margin:5px 0 0 32px;color:var(--sub);overflow-wrap:anywhere}
+.release-copy p,.release-copy li{font-size:12.5px;line-height:1.7}
+.release-copy ul{display:grid;gap:7px;list-style:none;padding:3px 0 0}
+.release-copy li{position:relative;padding-left:15px}
+.release-copy li:before{content:'';position:absolute;left:0;top:.68em;width:5px;height:5px;border-radius:50%;background:var(--mint)}
 .update-options>.setting-row{padding:16px 1px}
 .update-options>.setting-row:first-child{padding-top:6px}
 .update-options>.setting-row:last-child{padding-bottom:0}

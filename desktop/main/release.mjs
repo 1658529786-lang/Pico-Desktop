@@ -1,6 +1,7 @@
 import {createPublicKey,verify,createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {checkDelta} from './file-pack.mjs';
+import {readNotes} from './release-notes.mjs';
 
 export const repository='1658529786-lang/Pico-Desktop';
 export const repositoryId=1497216184;
@@ -35,7 +36,10 @@ export function verifyManifest(document,publicKey,{legacyReceipt=false}={}) {
   }
   const delta=r.delta===undefined?null:checkDelta(r.delta);
   if(delta&&r.size>8*1024**2)throw Error('增量更新程序过大，已停止。');
-  return {version:r.version,file:r.file,size:r.size,sha256:r.sha256,...(delta?{delta}:{})};
+  // Optional public notes are trusted only inside the verified payload.
+  // Missing or malformed display copy must not prevent a valid update.
+  const notes=readNotes(r.notes);
+  return {version:r.version,file:r.file,size:r.size,sha256:r.sha256,...(delta?{delta}:{}),...(notes?{notes}:{})};
 }
 export function releaseInfo(doc){
   if(!doc||doc.prerelease!==false||doc.draft!==false||typeof doc.tag_name!=='string'||!doc.tag_name.startsWith('v')||!isVersion(doc.tag_name.slice(1))||

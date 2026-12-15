@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {cache,desktop,dist,version} from './paths.mjs';
 import {dpapi,atomic} from '../main/config.mjs';
 import {checkDelta} from '../main/file-pack.mjs';
+import {notesFor} from '../main/release-notes.mjs';
 import {manifestName,installerName,fullInstallerName,repository,repositoryId,signingMessage,verifyManifest,shaFile} from '../main/release.mjs';
 
 const directory=join(process.env.LOCALAPPDATA,'PicoPublisher');
@@ -32,9 +33,11 @@ if(process.argv[2]==='init'){
   const delta=checkDelta(JSON.parse(await readFile(join(cache,'Pico-'+version+'-delta.json'),'utf8')));
   const full=join(dist,fullInstallerName(version));
   if((await stat(full)).size!==delta.size||await shaFile(full)!==delta.sha256)throw Error('增量索引与安装包不一致。');
-  const payload=Buffer.from(JSON.stringify({format:1,platform:'win32-x64',repository,repositoryId,version,file,size,sha256,delta})).toString('base64url');
+  const notes=notesFor(version);
+  const payload=Buffer.from(JSON.stringify({format:1,platform:'win32-x64',repository,repositoryId,version,file,size,sha256,delta,notes})).toString('base64url');
+  if(payload.length>6000)throw Error('更新清单过大，请精简更新内容以兼容旧版 Pico。');
   const signed={payload,signature:sign(null,signingMessage(payload),secret).toString('base64url')};
-  verifyManifest(signed,publicKey);
+  if(JSON.stringify(verifyManifest(signed,publicKey).notes)!==JSON.stringify(notes))throw Error('更新内容复核失败。');
   await atomic(join(dist,manifestName),JSON.stringify(signed)+'\n');
   await atomic(join(dist,'Pico-'+version+'-update.json'),JSON.stringify(signed)+'\n');
   console.log('已签名并复验',file,size,sha256);
