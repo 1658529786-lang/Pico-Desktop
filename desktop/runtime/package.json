@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "appium-mcp": "^1.99.3"
+  }
+}

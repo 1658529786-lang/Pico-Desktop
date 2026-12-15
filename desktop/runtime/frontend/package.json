@@ -1,0 +1,18 @@
+{
+  "name": "pico-frontend-checks",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@uni-helper/unocss-preset-uni": "0.2.11",
+    "@unocss/preset-legacy-compat": "66.0.0",
+    "@unocss/preset-mini": "66.7.0",
+    "@unocss/rule-utils": "66.7.0",
+    "@unocss/vite": "66.0.0",
+    "unocss-applet": "0.11.0",
+    "@vue/compiler-sfc": "3.4.21",
+    "decimal.js": "10.6.0",
+    "typescript": "5.8.3",
+    "unocss": "66.0.0",
+    "vue": "3.5.35"
+  }
+}

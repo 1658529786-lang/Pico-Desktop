@@ -1,0 +1,67 @@
+import React,{useState} from 'react';
+import {CheckCircle2,CloudDownload,Pause,Play,RefreshCw,RotateCw,ShieldCheck,PackageCheck} from 'lucide-react';
+import {AppLogo,Bar,Btn,Note,Toggle,fmtTime,useApp} from './core.jsx';
+
+const units=['B','KB','MB','GB'];
+const formatSize=n=>{
+  const unit=n>0?Math.min(3,Math.floor(Math.log(n)/Math.log(1024))):0;
+  return (n/1024**unit).toLocaleString('zh-CN',{maximumFractionDigits:1})+' '+units[unit];
+};
+export function SoftwareUpdates({dirty}){
+  const {state,act}=useApp();
+  const u=state.updates;
+  const [local,wait]=useState('');
+  const ready=u.state==='ready',paused=u.state==='paused',sizing=u.state==='sizing';
+  const loading=u.state==='downloading'||sizing,locked=u.busy||!!local;
+  const labels={
+    idle:'可以检查新版本',checking:'正在检查新版本…',current:'已是最新版本',
+    sizing:u.count?'正在比对本机文件':'正在获取文件索引',downloading:'正在下载 Pico '+u.available,
+    paused:'下载已暂停',verifying:'正在校验更新…',ready:'Pico '+u.available+' 已就绪',
+    error:u.received?'下载已中断':'更新未完成'
+  };
+  const launch=async(name,data)=>{
+    wait(name);
+    try{return await act('updates.'+name,data);}finally{wait('');}
+  };
+  const percent=sizing?(u.count?Math.floor(u.scanned/u.count*100):0):u.size?Math.min(100,Math.floor(u.received/u.size*100)):0;
+  const blocked=dirty?'请先保存偏好设置。':u.blocker;
+  const resume=paused||u.state==='error'&&u.received>0;
+  const known=u.reused!=null&&u.fullSize>0&&u.size>0;
+  return <div className="software-updates">
+    <div className="release-summary">
+      <div className="row">
+        <AppLogo size={44}/>
+        <div className="grow">
+          <strong role="status">{labels[u.state]}</strong>
+          <p>当前版本 {u.version} <span>·</span> Windows x64</p>
+        </div>
+        {loading?<Btn small icon={Pause} busy={local==='pause'} onClick={()=>launch('pause')}>暂停</Btn>:
+          ready?<Btn primary icon={RotateCw} busy={local==='install'} disabled={locked||!!blocked} onClick={()=>launch('install')}>重启更新</Btn>:
+          <Btn icon={resume?Play:RefreshCw} busy={['checking','verifying'].includes(u.state)} disabled={locked} onClick={()=>act('updates.check')}>{resume?'继续下载':'检查更新'}</Btn>}
+      </div>
+      {(loading||paused||u.state==='verifying'||resume)&&<div className="download-range" role="progressbar" aria-label={sizing?'文件比对':'下载进度'} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
+        <Bar value={percent} size={5} color={loading||u.state==='verifying'?'mint':'amber'} indeterminate={u.state==='verifying'||sizing&&!u.count}/>
+        <div className="row sub"><span>{sizing?(u.count?u.scanned.toLocaleString()+' / '+u.count.toLocaleString()+' 个文件':'正在读取索引'):formatSize(u.received)+' / '+formatSize(u.size)}</span><div className="spacer"/>{(!sizing||!!u.count)&&percent+'%'}</div></div>}
+      {known&&<div className="release-stamp"><span className="row"><PackageCheck size={14}/>变更 {u.changed} 个文件 · 复用 {u.reused.toLocaleString()} 个文件</span>
+        <span className="spacer"/><span>增量 {formatSize(u.size)}{u.size<u.fullSize?' · 节省 '+formatSize(u.fullSize-u.size):''}</span></div>}
+      <div className="release-stamp">
+        {ready?<span className="row mint"><ShieldCheck size={14}/>签名与更新内容校验通过</span>:
+         u.state==='current'?<span className="row mint"><CheckCircle2 size={14}/>检查完成</span>:
+         <span className="row"><CloudDownload size={14}/>正式版 · 增量更新</span>}
+        <span className="spacer"/>{ready?<button className="link" disabled={locked} onClick={()=>act('updates.check')}>重新检查</button>:u.lastChecked>0&&<span>上次检查 {fmtTime(u.lastChecked,true)}</span>}
+      </div>
+    </div>
+    {u.error&&<Note kind="amber">{u.error}</Note>}
+    {u.notice&&<Note kind={u.notice.startsWith('已更新')?'mint':'amber'}>{u.notice}</Note>}
+    {ready&&blocked&&<Note kind="amber">{blocked}</Note>}
+    {ready&&!blocked&&<p>更新会重启 Pico。请先保存工作，个人设置、项目和任务记录会保留。</p>}
+    <div className="update-options">
+      <div className="setting-row">
+        <CloudDownload size={18}/><div className="grow"><strong>自动检查并下载</strong>
+          <p>{u.auto?'启动时和运行期间每天检查，只下载变更内容，等你确认后重启。':'点击检查更新时会自动下载可用版本。'}</p></div>
+        <Toggle value={u.auto} title="自动检查并下载" disabled={locked} onChange={auto=>launch('configure',{auto})}/>
+      </div>
+    </div>
+    <div className="helper"><ShieldCheck size={15}/>通过 GitHub 公开发布，无需登录。团队用例与知识库单独从私有 GitLab 同步。</div>
+  </div>;
+}

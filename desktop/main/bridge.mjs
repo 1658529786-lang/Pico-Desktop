@@ -1,0 +1,47 @@
+// Node 24 entry point for Codex stdio and the optional project terminal.
+// stdout belongs exclusively to the selected CLI/MCP transport.
+import {resolve,join,relative} from 'node:path';
+import {iosPort} from '../shared/schema.mjs';
+import {realpath} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {loadConfig,validateProject,executionEnv} from './config.mjs';
+
+import {activeHome} from './storage.mjs';
+const [inputHome,expected,kind,...args]=process.argv.slice(2);
+const rt=fileURLToPath(new URL('../../../rt/',import.meta.url));
+async function main(){
+  const home=await activeHome(inputHome);
+  if(!home||!expected||!['agent','mcp','gitlab','service','appium','dms','ios','data','android'].includes(kind))throw new Error('请选择已登记的项目入口。');
+  const dir=await validateProject(expected);
+  if(['mcp','gitlab'].includes(kind)&&relative(await realpath(process.cwd()),dir)!=='')
+    throw Error('MCP 工作目录和所选项目不同，请在 Pico 的连接管理中更新路径。');
+  const config=await loadConfig(home);
+  if(!config || relative(expected,config.workspace)!=='')throw new Error('项目已切换，请在 Pico 中重新连接此目录。');
+  if(kind==='gitlab'){
+    const {runConnector}=await import('./gitlab-mcp.mjs');
+    return runConnector({rt,home,expected:config.workspace});
+  }
+  if(process.env.PICO_CONNECTION_CHECK!=='1'&&config.syncNotes&&config.enabled.includes('gitlab')&&config.values.GITLAB_PAT&&['agent','mcp'].includes(kind)){
+    const [{TeamLibrary},{runtimePaths}]=await Promise.all([import('./team.mjs'),import('./config.mjs')]);
+    const team=new TeamLibrary({home,config,git:runtimePaths(rt).git});
+    let timer;
+    const sync=team.init().then(()=>team.sync()).catch(()=>{});
+    await Promise.race([sync,new Promise(ok=>{timer=setTimeout(ok,2400);})]);clearTimeout(timer);
+  }
+  if(config.enabled.includes('mini')&&!config.values.QA_WECHAT_DEVTOOLS_DIR&&process.env.PICO_CONNECTION_CHECK!=='1'){
+    const {discoverWechat}=await import('../shared/local-tools.mjs');
+    await discoverWechat();
+  }
+  const env=executionEnv(rt,config,process.env,kind);
+  const target={agent:'agent.mjs',service:'qa-service.mjs',mcp:'regression-mcp.mjs',dms:'regression-mcp.mjs',
+    appium:'work/start-appium-http.mjs',data:'work/test-data-cli.mjs',android:'work/check-android-connection.mjs'};
+  const command=kind==='ios'?env.HOSPITAL_IOS_INSPECTOR_PYTHON:process.execPath;
+  const argv=kind==='ios'?['-m','pymobiledevice3','webinspector','cdp','--host','127.0.0.1','--port',String(iosPort(config))]:
+    [join(dir,target[kind]),...(kind==='dms'?['--dms-only']:args)];
+  const child=spawn(command,argv,{cwd:dir,env,windowsHide:true,stdio:'inherit'});
+  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{if(child.exitCode===null)child.kill(signal);});
+  child.once('error',()=>{process.stderr.write('无法启动内置执行器，请检查安装和配置。\n');process.exitCode=1;});
+  child.once('exit',code=>{process.exitCode=code??1;});
+}
+try{await main();}catch(e){process.stderr.write(e.message+'\n');process.exitCode=1;}

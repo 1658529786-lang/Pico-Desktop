@@ -1,0 +1,246 @@
+import {DeviceCheck,Phone} from './devices.jsx';
+import {Reply} from './conversations.jsx';
+import React,{useEffect,useState,useMemo,useRef} from 'react';
+import {ArrowRight,ArrowUpRight,BookOpen,Box,ChevronRight,ChevronDown,Check,CheckCircle2,CircleAlert,Clock,FileText,FileSpreadsheet,FolderOpen,History,Image as ImageIcon,Layers,ListChecks,ListTree,Paperclip,Pin,PinOff,Play,Plus,RefreshCw,Search,Square,SquareTerminal,Timer,Trash2,Workflow,X} from 'lucide-react';
+import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,labelStatus,roleName,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
+import {Scope,TaskRows,TaskAvatar} from './overview.jsx';
+import {subjects,envChoices} from './settings.jsx';
+
+const unfinished=t=>['running','starting'].includes(t.status);
+const filters={all:()=>true,live:unfinished,waiting:t=>['queued','waiting','stale'].includes(t.status),
+  needs:t=>['blocked','error','failed','partial','stale'].includes(t.status),closed:t=>['passed','finished'].includes(t.status)};
+const matches=(q,arr)=>!q.trim()||arr.join(' ').toLowerCase().includes(q.trim().toLowerCase());
+function JobRows({items}){
+  const {open}=useApp();
+  return <div className="tasklist jobrows">{items.map(j=><button key={j.id} className="task-row" onClick={()=>open('job',{id:j.id})}>
+    <div className={cn('avatar',tone(j.state))}>{active(j)?<Spinner size={17}/>:<SquareTerminal size={17}/>}</div>
+    <div className="grow"><strong className="ellipsis">{j.label}</strong>
+    <div className="sub ellipsis">{[j.pid?'PID '+j.pid:'',j.port?'端口 '+j.port:'',j.step,j.note].filter(Boolean).join(' · ')||fmtTime(j.started,true)}</div></div>
+    {j.percent!=null&&<span className="mint">{j.percent}%</span>}<Status value={j.state}/><time>{ago(j.finished||j.started)}</time><ChevronRight size={14} className="end-chevron"/></button>)}</div>;
+}
+export function Tasks({route}){
+  const {state:s,open,act}=useApp();
+  const [filter,choose]=useState(route.filter||'all'),[q,set]=useState(''),[offset,page]=useState(0),[kind,scope]=useState('');
+  const busy=s.jobs.filter(active);
+  const rows=s.tasks.filter(t=>(!kind||kind===t.kind)&&matches(q,[t.title,t.id,t.step,t.subject,...t.channels.map(channel)]));
+  const filtered=filter==='jobs'?s.jobs.filter(j=>matches(q,[j.label,j.step,j.note,j.taskId,j.pid])):rows.filter(filters[filter]);
+  const list=filtered.slice(offset,offset+25);
+  const tabs=[['all','全部',rows.length],['live','执行中'],['waiting','排队与等待'],['needs','需处理'],['closed','已完成'],['jobs','本地操作',s.jobs.length]];
+  useEffect(()=>page(0),[q,kind,filter]);
+  useEffect(()=>{if(offset>=filtered.length&&offset>0)page(0);},[filtered.length,offset]);
+  const jobs=busy.filter(j=>filter!=='live'||!j.daemon).filter(j=>matches(q,[j.label,j.step,j.note,j.taskId,j.pid]));
+  return <Page title="任务中心" extra={<><Btn icon={FolderOpen} onClick={()=>act('open',{kind:'outputs'})}>输出目录</Btn>
+    <Btn primary icon={Plus} onClick={()=>open('intake')}>新建提测</Btn></>}>
+    {(s.projectError||s.issues.length>0)&&<Note kind="amber">{s.projectError||s.issues.join(' · ')}</Note>}
+    {jobs.length>0&&['all','live'].includes(filter)&&<Card className="tight"><CardTitle icon={SquareTerminal} count={jobs.length} more="操作记录" onMore={()=>choose('jobs')}>本地执行</CardTitle><JobRows items={jobs}/></Card>}
+    <div className="row filter-row"><Tabs value={filter} options={tabs} onChange={choose}/><div className="spacer"/>
+      {filter!=='jobs'&&<Select aria-label="任务来源" value={kind} onChange={scope} options={[['','所有来源'],...[...new Set(s.tasks.map(t=>t.kind))].map(v=>[v,v])]}/>}
+    </div>
+    <Card className="tight">
+      <div className="row filter-row inside"><SearchBox value={q} onChange={set} placeholder={filter==='jobs'?'搜索操作、进程号':'搜索标题、任务 ID、主体或渠道'}/><div className="spacer"/><span className="sub">{s.scanning?'正在扫描…':filter==='jobs'?'本次使用期间 · '+filtered.length+' 条':'优先展示进行中的任务 · '+filtered.length+' 项'}</span></div>
+      {list.length?(filter==='jobs'?<JobRows items={list}/>:<TaskRows items={list}/>):<Empty icon={ListChecks} title={s.scanning?'正在读取…':q?'没有匹配结果':filter==='jobs'?'暂无本地操作':'这里还没有任务'} desc={q?'尝试更短的关键词。':filter==='all'?'从需求原文开始，登记验收项并跟进派单。':'任务和本地进程的变化会自动更新。'}>
+        {q?<Btn small onClick={()=>set('')}>清空搜索</Btn>:filter==='all'?<Btn small icon={Plus} onClick={()=>open('intake')}>新建提测</Btn>:<Btn small onClick={()=>choose('all')}>显示全部</Btn>}</Empty>}
+      <Pager total={filtered.length} limit={25} offset={offset} change={page}/>
+    </Card>
+  </Page>;
+}
+export function Intake({reason}){
+  const {state:s,dismiss,job,act,draft}=useApp();
+  const [form,update]=useState(()=>({text:'',files:[],title:'',subject:s.config.subject,environment:s.config.environment,fresh:false,...draft.current,needsScope:reason==='scope'}));
+  const set=p=>update(old=>({...old,...p}));
+  const [pending,wait]=useState(false),[drop,highlight]=useState(false),[error,show]=useState('');
+  const files=form.files||[],text=form.text||'';
+  useEffect(()=>{draft.current=form;},[form]);
+  function discard(){
+    for(const f of files)void act('prd.remove',{id:f.id});
+    draft.current=null;dismiss();
+  }
+  const ready=!!files.length||!!text.trim();
+  const env=envChoices.find(([id])=>id===form.environment)?.[1];
+  const sheet=files.length===1&&files[0].kind==='sheet'&&!text.trim();
+  const only=files.some(f=>f.kind==='image')||/^\s*https?:\/\/\S+\s*$/i.test(text);
+  async function add(items){
+    if(pending)return;
+    show('');wait(true);
+    try{
+      const picked=items?await window.qa.files(Array.from(items)):await api('prd.pick');
+      if(!picked?.length)return;
+      if(files.length+picked.length>12){
+        for(const f of picked)await act('prd.remove',{id:f.id});
+        throw Error('一次最多选择 12 份附件。');
+      }
+      set({files:[...files,...picked],sheet:'',range:''});
+    }catch(e){show(e.message);}finally{wait(false);}
+  }
+  function remove(f){
+    set({files:files.filter(x=>x.id!==f.id),sheet:'',range:''});
+    void act('prd.remove',{id:f.id});show('');
+  }
+  async function submit(registerOnly=false){
+    if(pending||!ready)return;
+    const {files:unused,...fields}=form;
+    const body={...fields,fileIds:files.map(f=>f.id),...(!sheet&&{sheet:'',range:''})};
+    draft.current={...form};wait(true);
+    try{const id=await job({type:registerOnly?'intake':'codexTest',body});if(id&&draft.current)draft.current.jobId=id;}finally{wait(false);}
+  }
+  return <Modal title="新建提测" icon={FileText} subtitle="放入 PRD，Pico 将调用 Codex 在后台运行。" width={702} footer={<>
+    <Btn ghost onClick={discard} disabled={pending}>取消</Btn><div className="spacer"/>
+    <Btn icon={Play} primary busy={pending} disabled={!ready} onClick={()=>submit()}>运行</Btn></>}>
+    <div className={cn('prd-composer',drop&&'dragging')} onDragOver={e=>{e.preventDefault();highlight(true);}}
+      onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget))highlight(false);}}
+      onDrop={e=>{e.preventDefault();highlight(false);if(e.dataTransfer.files.length)void add(e.dataTransfer.files);
+        else{const value=e.dataTransfer.getData('text/plain');if(value)set({text:[text,value].filter(Boolean).join('\n')});}}}>
+      <textarea autoFocus={!form.needsScope} aria-label="需求正文" placeholder={'粘贴需求正文、文档链接或截图，也可以把文件拖到这里。'} value={text} maxLength={1200000}
+        onChange={e=>set({text:e.target.value})}
+        onPaste={e=>{if(e.clipboardData.files.length){e.preventDefault();void add(e.clipboardData.files);}}}
+        onKeyDown={e=>{if(e.ctrlKey&&e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();void submit();}}}/>
+      {files.length>0&&<div className="prd-files">{files.map(f=><div key={f.id} className="row">
+        {f.kind==='sheet'?<FileSpreadsheet size={16}/>:f.kind==='image'?<ImageIcon size={16}/>:<FileText size={16}/>}
+        <span className="ellipsis grow" title={f.name}>{f.name}</span><small>{Math.max(1,Math.ceil(f.size/1024))} KB</small>
+        <button className="icon-btn" aria-label={'移除 '+f.name} onClick={()=>remove(f)}><X size={14}/></button>
+      </div>)}</div>}
+      <div className="prd-actions row"><Btn small ghost icon={Paperclip} disabled={pending} onClick={()=>add()}>添加附件</Btn>
+        <small className="sub ellipsis grow">{files.length?files.length+' 份附件':'Word、PDF、Excel、PPT、图片、文本'}</small>
+        {text&&<small className="sub">{text.length} 字</small>}<kbd>Ctrl ↵</kbd>
+      </div>
+    </div>
+    {error&&<Note kind="coral">{error}</Note>}
+    {form.needsScope&&<Note kind="amber">已保留原材料。请核对主体和环境，确认后再次运行。</Note>}
+    <details className="prd-options" open={form.needsScope||undefined} onToggle={e=>{if(form.needsScope&&!e.currentTarget.open)set({needsScope:false});}}><summary><ChevronRight size={15}/><strong>提测选项</strong><span className="spacer"/>
+      <span className="ellipsis">{form.subject||'自动识别主体'} · {env}{form.fresh?' · 新一轮':''}</span></summary>
+      <div className="form-grid"><Field label="标题" info={<small>可选</small>}><input value={form.title||''} aria-label="标题" onChange={e=>set({title:e.target.value})} placeholder="从材料提取" maxLength="160"/></Field>
+        <Field label="主体"><input autoFocus={!!form.needsScope} list="intake-subjects" aria-label="主体" placeholder="从正文识别" value={form.subject||''} onChange={e=>set({subject:e.target.value})}/><datalist id="intake-subjects">{subjects.slice(1).map(([x])=><option value={x} key={x}/>)}</datalist></Field>
+        <Field label="目标环境"><Select aria-label="目标环境" options={envChoices} value={form.environment} onChange={v=>set({environment:v})}/></Field></div>
+      {sheet&&<div className="two"><Field label="工作表"><input placeholder="默认读取可见工作表" value={form.sheet||''} onChange={e=>set({sheet:e.target.value})}/></Field>
+        <Field label="单元格范围"><input placeholder="例如 A1:H32" value={form.range||''} onChange={e=>set({range:e.target.value})}/></Field></div>}
+      <div className="setting-row"><div className="grow"><strong>作为新一轮提测</strong><p>默认沿用相同材料和范围的任务。</p></div><Toggle title="作为新一轮提测" value={form.fresh} onChange={fresh=>set({fresh})}/></div>
+      {!only&&<div className="setting-row"><span className="sub grow">只保存需求，稍后从任务详情运行。</span><Btn small disabled={!ready||pending} onClick={()=>submit(true)}>仅登记</Btn></div>}
+    </details>
+    <p className="prd-notice"><SquareTerminal size={15}/>{form.environment==='product'?'生产环境仅核对已授权的只读内容，运行前需要确认。':'运行时使用本人的 Codex 账号处理材料。请勿附带密码或令牌。'}</p>
+  </Modal>;
+}
+function CodexFlow({job,live}){
+  const steps=[['读取材料',['prepare','analyze']],['登记与检查',['register','devices']],['后台测试',['sync','test']],['核对报告',['review']]];
+  const index=job.phase==='login'?(job.taskId?2:0):steps.findIndex(([,phases])=>phases.includes(job.phase));
+  const at=live?Math.max(0,index):job.lastStage??0;
+  return <div className="codex-flow">{steps.map(([name],i)=>{
+    const ok=at>i||!live&&at===i&&job.state==='finished',current=at===i;
+    return <div className={cn('flow-item',ok&&'done',current&&live&&'current',current&&!live&&!ok&&'halt')} key={name}>
+      <span>{ok?<Check size={13}/>:current&&live?<Spinner size={13}/>:i+1}</span>{name}</div>;
+  })}</div>;
+}
+function DispatchRows({items}){
+  return <div className="stack">{items.map(d=><details key={d.id+d.attempt} className="disclosure">
+    <summary><ChevronRight size={14}/><div className="grow"><strong className="ellipsis">{roleName(d.role)||channel(d.channel)||d.id} <span className="sub">· 第 {d.attempt} 轮</span></strong>
+      <div className="sub ellipsis" title={d.step}>{d.step}</div></div><Status value={d.status}/></summary>
+    <div className="details-body selectable">
+      <LabelValue label="派单编号">{d.id}</LabelValue><LabelValue label="最新动作">{d.step}</LabelValue>
+      {d.note&&<LabelValue label="进度备注">{d.note}</LabelValue>}
+      {d.checks.length>0&&<LabelValue label="验收项">{d.checks.join('、')}</LabelValue>}
+      {(d.reportedDone+d.reportedPending)>0&&<LabelValue label="进度上报">{d.reportedDone} 已完成 · {d.reportedPending} 待办</LabelValue>}
+      {!!d.resources.length&&<LabelValue label="资源">{d.resources.join(' · ')}</LabelValue>}
+      {d.chatId&&<LabelValue label="执行聊天">{d.chatId} <CopyBtn text={d.chatId}/></LabelValue>}
+      <LabelValue label="回执">{d.hasReceipt?'本轮已收到':'尚无有效回执'} · {fmtTime(d.at,true)}</LabelValue>
+    </div></details>)}</div>;
+}
+export function TaskDetail({id}){
+  const {state:s,open,pref,act,job}=useApp();
+  const live=s.tasks.find(t=>t.id===id);
+  const running=s.jobs.find(j=>j.type==='codexTest'&&j.taskId===id&&active(j));
+  const req=useRequest(()=>api('detail',{id}),[id,s.checkedAt],{keep:true});
+  const data=req.data,t=live||data?.task,p=percent(t),pinned=s.config.pinnedTask===id;
+  const [tab,choose]=useState('main'),[limit,more]=useState(25);
+  if(!t)return <Modal title="任务详情">{req.error?<Note kind="amber">{req.error}</Note>:<Spinner/>}</Modal>;
+  const opts=[['main','概览'],['queue','派单',t.dispatchCount],['criteria','验收项',t.criterionCount],['runs','执行',t.runCount],['report','报告']];
+  const commands=[...(id.startsWith('chat-prd-')?[['resume','核对提测计划',RefreshCw]]:[]),['queue','派单状态',Workflow],['candidates','候选用例',ListChecks],['knowledge','知识回执',BookOpen],['report','生成累计报告',FileText]];
+  return <Modal side title={t.title} subtitle={t.id} width={665} footer={<><Btn ghost small icon={FolderOpen} onClick={()=>act('open',{kind:'task',id})}>任务目录</Btn>
+    <Btn ghost small icon={pinned?PinOff:Pin} onClick={()=>pref({pinnedTask:pinned?'':id})}>{pinned?'取消固定':'固定到桌面'}</Btn><div className="spacer"/>
+    <Btn icon={SquareTerminal} small onClick={()=>open('codex',{id})}>交给 Codex</Btn>
+    {id.startsWith('chat-prd-')&&<Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':data?.background?'继续运行':'运行'}</Btn>}</>}>
+    <div className="row task-summary"><Ring size={61} stroke={4.5} value={p} color={tone(t.status)} busy={p===null&&active(t)}><b>{p===null?'—':p+'%'}</b></Ring>
+      <div className="grow"><div className="row"><Status value={t.status}/><Scope task={t} full/></div><p className="selectable">{t.step}</p></div>
+      <span className="sub">{ago(t.at)}</span></div>
+    <DeviceCheck task={t}/>
+    {!!t.gapCount&&<Note kind="amber">还有 {t.gapCount} 处原文待核对。请在验收项中查看，交给 Codex 补充适用范围和预期。</Note>}
+    <Tabs className="full" value={tab} options={opts} onChange={choose}/>
+    {req.error&&<Note kind="amber">{req.error}</Note>}
+    {tab==='criteria'&&data?.gaps?.some(Boolean)&&<Card><CardTitle>待核对原文</CardTitle><p className="selectable preview-text">{data.gaps.filter(Boolean).join('\n')}</p></Card>}
+    {data?<>{tab==='main'?<>
+      {running?<button className="live-codex row" onClick={()=>open('job',{id:running.id})}><Spinner size={15}/><b>Codex</b><span className="grow ellipsis">{running.step}</span>查看进度 <ChevronRight size={14}/></button>:data.background&&<details className="disclosure"><summary><ChevronRight size={14}/><strong className="grow">上次后台运行</strong><Status value={data.background.state}/><small>{ago(data.background.at)}</small></summary><div className="details-body"><Reply text={data.background.summary}/></div></details>}
+      <Breakdown items={[[t.unit||'完成进度',t.total?t.done+' / '+t.total:'—','mint'],['已收回执',t.receipts],['受阻派单',t.blocked,t.blocked?'amber':'dim'],['报告结论',t.verdict||'—']]}/>
+      <Note>{t.progressKind==='dispatch'?'每张派单只计最新一轮。收到有效通过或失败回执才算有结论。':t.progressKind==='case'?'按计划内用例的最新执行结论统计进度。':'验收项等待拆解或补充。'} 进度和业务验收结论分开统计。</Note>
+      {t.service&&<LabelValue label="服务队列">{t.service.step} · 待处理 {t.service.queued}</LabelValue>}
+      <CardTitle>常用操作</CardTitle><div className="action-grid">{commands.map(([type,label,Icon])=><Btn icon={Icon} key={type} onClick={()=>job({type,taskId:id})}>{label}</Btn>)}</div>
+      {data.dispatches.length>0&&<><CardTitle more="全部派单" onMore={()=>choose('queue')}>最新进展</CardTitle><DispatchRows items={data.dispatches.slice(0,4)}/></>}
+      {!!data.criteria.length&&<><CardTitle more="全部验收项" onMore={()=>choose('criteria')}>验收范围</CardTitle><p className="preview-text selectable">{data.criteria.slice(0,3).map(x=>x.text).join('\n')}</p></>}
+      </>:tab==='queue'?<>{data.dispatches.length?<DispatchRows items={data.dispatches}/>:<Empty icon={ListTree} title="暂无派单" desc="在 Codex 中准备上下文包后，派单进度会显示在这里。"/>}
+        {!!data.history.length&&<><CardTitle icon={History}>历次派单</CardTitle><DispatchRows items={data.history}/></>}</>:
+      tab==='criteria'?data.criteria.length?<div className="line-items selectable">{data.criteria.map((r,i)=><div key={i}><div className="row"><b>{r.id||i+1}</b><span className="sub">{channel(r.channel)} · {r.verification}</span></div><p>{r.text}</p></div>)}</div>:<Empty title="未登记独立验收项"/>:
+      tab==='runs'?data.runs.length?<><div className="line-items">{data.runs.slice(0,limit).map(r=><div key={r.id}>
+        <div className="row"><Status value={r.status}/><b className="ellipsis grow selectable" title={r.caseId}>{r.caseId}</b><Btn small ghost icon={FolderOpen} title="打开执行证据" onClick={()=>act('open',{kind:'run',run:r.id,id})}/></div>
+        <p className="selectable">{r.step}</p><small>{fmtTime(r.at,true)} · {channel(r.channel)||r.executor} · {r.steps} 步</small></div>)}</div>
+        {data.runs.length>limit&&<Btn onClick={()=>more(limit+25)}>显示更多</Btn>}</>:<Empty title="暂无用例执行记录"/>:
+        data.report?<><div className="row"><b>本地报告</b><div className="spacer"/><CopyBtn text={data.report} label="复制报告"/><Btn small icon={RefreshCw} onClick={()=>job({type:'report',taskId:id})}>重新生成</Btn></div><TextResult text={data.report}/></>:<Empty icon={FileText} title="还没有报告"><Btn small icon={FileText} onClick={()=>job({type:'report',taskId:id})}>生成累计报告</Btn></Empty>}</>:<Spinner/>}
+  </Modal>;
+}
+function ConnectionResult({job:j,text,device}){
+  const ios=j.type==='checkIos',live=active(j);
+  let data;
+  try{data=JSON.parse(text);}catch{}
+  const ok=!live&&j.state==='finished'&&data?.status==='PASS';
+  const platform=ios?'iOS':'Android',version=data?.iosVersion||data?.androidVersion||device?.version||'';
+  const current=Math.max(0,['session','window','release'].indexOf(j.phase));
+  const preparing={helpers:'核对已安装组件',settings:'安装 Appium Settings',server:'安装 UiAutomator2 Server',runner:'安装 UiAutomator2 Server Test'}[j.phase];
+  const steps=[preparing?'准备测试组件':'建立 Appium 会话','核对原生窗口','释放本次会话'];
+  return <div className="connection-result">
+    <div className="native-result-head">
+      <Phone platform={ios?'ios':'android'} size={85} mood={live?'busy':ok?'online':'offline'}/>
+      <div className="grow"><h3>{live?preparing||steps[current]:ok?'原生连接验证通过':text?'原生连接未通过':'正在读取结果…'}</h3>
+        <span className="sub">{device?.name||data?.model||platform} · {device?.harmony?'HarmonyOS '+device.harmony:platform+' '+version} · {ios?'WebDriverAgent':'UiAutomator2'}</span>
+      </div>
+      {ok&&data.window&&<div className="native-size"><b>{data.window.width} × {data.window.height}</b><small>原生窗口</small></div>}
+    </div>
+    {(live||ok)&&<div className="native-flow">{steps.map((step,i)=>{
+      const done=ok||i<current,now=live&&i===current;
+      return <div className={cn('row',done?'mint':now?'amber':'sub')} key={step}>
+        {done?<CheckCircle2 size={15}/>:now?<Spinner/>:<Clock size={14}/>}{step}</div>;
+    })}</div>}
+    {live?<span className="sub">请保持手机解锁和连接。{ios?'请留意设备上的开发者信任提示。':preparing?'按顺序检查三个组件，已就绪的会直接复用。请在手机上确认当前组件。':'即将读取原生窗口，无需再次点验证。'}</span>:
+      ok?<p>已读取 <code>{data.nativeElement}</code>，会话已释放。本次未测试点击和滑动。</p>:
+      text?<Note kind="amber">{data?.message||'请查看技术详情，检查设备授权及运行环境。'}</Note>:null}
+    {ok&&!ios&&data?.helpers?.length===3&&<p>{data.helpers.every(x=>x.state==='reused')?'三个测试组件均已复用，无需再次安装。':`本次安装或更新 ${data.helpers.filter(x=>x.state!=='reused').length} 个组件，后续连接会复用。`}</p>}
+    {!live&&!ios&&/^(?:M2012K11AC|Xiaomi|Redmi|POCO)/i.test(device?.name||data?.model||'')&&
+      <p>部分小米系统需要插入 SIM 卡才允许开启「USB 调试（安全设置）」。普通 USB 识别可以单独使用，模拟点击仍受系统权限限制。</p>}
+    {text&&<details><summary>技术详情</summary><TextResult text={text}/></details>}
+  </div>;
+}
+export function JobDetail({id}){
+  const {state:s,open,dismiss,act,job}=useApp();
+  const j=s.jobs.find(x=>x.id===id),live=active(j);
+  const output=useRequest(()=>api('result',{id}),[id,j?.state,live?s.checkedAt:0],{keep:true});
+  const auto=j?.type==='codexTest',isNew=j?.type==='intake',ready=j?.taskId&&s.tasks.find(t=>t.id===j.taskId);
+  const pct=j?.percent??percent(j);
+  return <Modal icon={SquareTerminal} title={j?.label||'本地操作'} subtitle={j?fmtTime(j.started,true)+' 启动'+(j.pid?' · PID '+j.pid:'')+(j.port?' · 127.0.0.1:'+j.port:''):''} width={680}
+    footer={<><Btn ghost onClick={dismiss}>{live?'在后台继续':'关闭'}</Btn><div className="spacer"/>
+      {auto&&j.threadId&&<Btn ghost icon={SquareTerminal} onClick={()=>open('conversations',{threadId:j.threadId})}>查看会话</Btn>}
+      {!auto&&output.data&&<CopyBtn text={output.data} label="复制输出"/>}
+      {auto&&live&&<Btn danger icon={Square} busy={j.stopping} onClick={()=>act('stop',{id})}>停止运行</Btn>}
+      {live&&j?.daemon&&<Btn danger busy={j.stopping} icon={Square} onClick={()=>act('stop',{id})}>停止服务</Btn>}
+      {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
+      {ready&&<Btn icon={ListChecks} onClick={()=>open('task',{id:j.taskId})}>任务详情</Btn>}
+      {ready&&isNew&&<Btn ghost icon={SquareTerminal} onClick={()=>open('codex',{id:j.taskId})}>交给 Codex</Btn>}
+      {ready&&!live&&(isNew||auto&&j.state!=='finished')&&<Btn primary icon={Play} onClick={()=>job({type:'codexTest',taskId:j.taskId})}>{isNew?'运行':'继续运行'}</Btn>}</>}>
+    {j?<><div className="row"><Status value={j.state}/><span className="sub grow">{j.step||j.note||(j.daemon&&live?'常驻服务':'')}</span>
+      {pct!=null&&<b>{pct}%</b>}{j.finished?<small>用时 {Math.max(.1,(j.finished-j.started)/1000).toFixed(1)} 秒</small>:<small>{elapsed(j.started)}</small>}</div>
+    {auto&&<CodexFlow job={j} live={live}/>}
+    {j.step&&j.note&&<span className="sub">{j.note}</span>}
+    {live&&<Bar value={pct} indeterminate={pct===null} color={tone(j.state)}/>}
+    {output.error&&<Note kind="coral">{output.error}</Note>}
+    {auto&&live?<div className="prd-notice"><SquareTerminal size={15}/>可关闭此面板，在任务中心或桌面进度中继续查看。</div>:['checkAndroid','checkIos'].includes(j.type)?
+      <ConnectionResult job={j} text={output.data} device={s.devices.find(d=>d.id===j.device)}/>:
+      auto&&output.data?<Reply text={output.data}/>:<TextResult text={output.data} empty={live?(j.daemon&&j.state==='running'?'服务已启动，等待客户端连接。':'正在执行…'):'正在读取输出…'}/>}
+    {(isNew||auto)&&ready&&<DeviceCheck task={ready} compact/>}
+    {isNew&&j.taskId&&(ready?.gapCount?<Note kind="amber">已登记，还有 {ready.gapCount} 处原文待核对。可在「任务详情 → 验收项」查看，点击运行后继续核对。</Note>:
+      <Note kind="mint">需求已登记。点击「运行」即可从当前任务启动测试。</Note>)}</>:<Spinner/>}
+  </Modal>;
+}

@@ -1,0 +1,24 @@
+.software-updates{display:grid;gap:15px;min-width:0}
+.software-updates p,.wda-guide p{font-size:12px;line-height:1.7;color:var(--sub)}
+.release-summary{padding:19px;border:1px solid var(--edge);border-radius:12px;background:linear-gradient(112deg,color-mix(in srgb,var(--mint) 5%,var(--layer)),var(--layer) 69%)}
+.release-summary>.row{gap:13px}
+.release-summary strong{font-size:15px;line-height:1.6}
+.release-summary p{margin-top:3px}
+.release-summary p span{margin-inline:4px;color:var(--muted)}
+.release-stamp{display:flex;gap:10px;align-items:center;margin-top:15px;padding-top:12px;font-size:12px;color:var(--sub);border-top:1px solid var(--edge)}
+.release-stamp .row{gap:6px}
+.download-range{margin-top:19px}
+.download-range>.row{margin-top:8px;font-size:12px}
+.update-options>.setting-row{padding:16px 1px}
+.update-options>.setting-row:first-child{padding-top:6px}
+.update-options>.setting-row:last-child{padding-bottom:0}
+.update-options>.setting-row>svg{color:var(--sub);margin-right:3px}
+.update-options strong{overflow-wrap:anywhere}
+.update-login{display:grid;gap:12px;padding:16px;border:1px solid var(--edge);border-radius:11px}
+.update-login .select{width:100%}
+.update-login .link{margin-left:4px}
+.update-badge{app-region:no-drag;padding:5px 9px;gap:7px;margin-right:7px;border-radius:6px}
+.update-badge:hover{background:var(--hover)}
+.wda-guide{display:grid;gap:7px;padding:13px 15px;background:var(--layer);border:1px solid var(--edge);border-radius:10px}
+.wda-guide>.row{margin-top:4px;gap:14px}
+@media(max-width:1060px){.release-summary{padding:14px}.release-summary strong{font-size:14px}.release-summary>.row{gap:10px}.release-summary>.row>img{width:36px;height:36px}}

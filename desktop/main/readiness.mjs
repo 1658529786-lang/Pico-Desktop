@@ -1,0 +1,152 @@
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {lstat,readdir,realpath,readFile} from 'node:fs/promises';
+import {hash,readJson,inside,atomic} from './config.mjs';
+import {mask} from './system.mjs';
+
+export function requirementsFor(requirement,dispatches=[]){
+  const need=new Set(),mobile=new Set();
+  const read=(c,title='')=>{
+    if(!c||c.verification==='whitebox'||c.role==='source-whitebox')return;
+    const content=(c.text||'')+' '+title;
+    const explicit=Array.isArray(c.platforms)?c.platforms:[];
+    const android=c.platform==='android'||explicit.includes('android')||c.channel==='android'||c.role==='app-android'||/android|安卓/i.test(content);
+    const ios=c.platform==='ios'||explicit.includes('ios')||c.channel==='ios'||c.role==='app-ios'||/\biOS\b|iPhone|iPad|苹果端|苹果手机|苹果真机/i.test(content);
+    if(c.channel==='miniapp'||c.role==='wechat-miniapp'||/微信小程序|小程序端/i.test(content))need.add('mini');
+    if(['web','h5'].includes(c.channel)||['operations-web','patient-h5'].includes(c.role)||/\bH5\b|运营后台|Web\s*端/i.test(content))need.add('web');
+    if(['app','ios','android'].includes(c.channel)||/^(?:app-android|app-ios)$/.test(c.role)||android||ios||/真机|手机实测|(?:^|[^a-z])app\s*[端内]/i.test(content)){
+      if(android)mobile.add('android');
+      if(ios)mobile.add('ios');
+      if(!ios&&!android)mobile.add('phone');
+    }
+  };
+  const criteria=Array.isArray(requirement?.criteria)?requirement.criteria:[];
+  if(!criteria.length&&requirement)read(requirement,requirement.title);
+  for(const c of criteria)read(c,c.channel==='app'||!c.channel?requirement?.title:'');
+  // A channel can be explicit even when a sentence has no machine-readable
+  // assertion yet. Include its device in the advisory, never in the verdict.
+  for(const gap of Array.isArray(requirement?.intakeGaps)?requirement.intakeGaps:[]){
+    const text=gap?.sourceRange?.original;
+    if(typeof text==='string'&&!/仅白盒|只查代码|无需实测|不在本次范围|不要求真机|无需真机/.test(text))read({text});
+  }
+  for(const d of dispatches)if(['queued','waiting','running'].includes(d.status))read(d);
+  if(mobile.size>1)mobile.delete('phone');
+  return [...mobile,...need].sort();
+}
+
+const platforms={android:'Android',ios:'iPhone',phone:'手机',mini:'微信开发者工具',web:'浏览器'};
+export function readiness(needs,devices,env,config,at,taskId){
+  const checks=[];
+  const add=(id,level,reason)=>checks.push({id,label:platforms[id],level,reason});
+  for(const id of needs||[]){
+    if(['web','mini'].includes(id)){
+      const tool=env?.items?.find(r=>r.id===id&&r.name===(id==='mini'?'微信开发者工具':'Playwright'));
+      const ok=tool?.ready;
+      add(id,ok?'ok':'warn',ok?(id==='mini'?'检测到 IDE，执行前核对登录和项目':'已检测到浏览器与 Playwright'):
+        (id==='mini'?'未找到微信开发者工具，需登录并打开授权工程':'没有发现 Edge 或 Chrome，请指定浏览器路径'));
+      continue;
+    }
+    if(!at){add(id,'checking','正在识别设备');continue;}
+    const platforms=id==='phone'?['android','ios']:[id];
+    const list=devices.filter(d=>platforms.includes(d.platform));
+    const enabled=platforms.filter(p=>config?.enabled.includes(p));
+    if(!enabled.length){add(id,'warn','检测模块已关闭，可在设置中开启');continue;}
+    const physical=list.filter(d=>d.online&&!d.simulated&&enabled.includes(d.platform));
+    if(!physical.length){
+      const seen=list.find(d=>!d.online&&d.connected);
+      add(id,'warn',seen?.hint||(list.some(d=>d.online&&d.simulated)?'只检测到模拟器，请核对本轮是否允许模拟':'未发现在线真机，请插入数据线并授权'));continue;
+    }
+    const available=physical.filter(d=>{
+      const fixed=config?.saved?.includes(d.platform==='android'?'TEST_ANDROID_UDID':'TEST_IPHONE_UDID');
+      return !fixed||d.selected;
+    });
+    if(!available.length){add(id,'warn','默认设备未连接，可在设备页选择其他在线真机');continue;}
+    const free=available.filter(d=>!d.busy||d.taskId===taskId&&taskId);
+    if(!free.length){add(id,'warn','目标真机正在忙碌，可等待释放或选择其他设备');continue;}
+    const usable=free.filter(d=>!d.hint&&!d.trustNeeded&&!d.repairing&&!env?.items?.some(x=>x.id===d.platform&&!x.ready));
+    const d=usable[0]||free[0];
+    if(d.repairing||d.hint||d.trustNeeded){add(id,'warn',d.hint||(d.trustNeeded?'请先在手机确认信任':'正在准备连接环境'));continue;}
+    if(physical.filter(x=>x.platform===d.platform).length>1&&!d.selected&&!free.find(x=>x.selected)){
+      add(id,'warn','多台同平台真机在线，请指定本轮默认设备');continue;
+    }
+    const deps=env?.items?.filter(x=>x.id===d.platform&&!x.ready);
+    if(deps?.length){add(id,'warn',deps.map(x=>x.name).join('、')+' 尚未就绪');continue;}
+    add(id,'ok',d.name+(d.busy?' · 由本任务使用':' · 已连接'));
+  }
+  return {checks,at,waiting:checks.some(x=>x.level==='checking'),warnings:checks.filter(x=>x.level==='warn'),ok:checks.length>0&&checks.every(x=>x.level==='ok')};
+}
+
+export const deviceId=(p,serial)=>p+'-'+hash(p+':'+serial.toLowerCase()).slice(0,24);
+export const deviceGate=serial=>'\\\\.\\pipe\\app-regression-android-'+hash(serial).slice(0,20);
+export async function readLocks(root){
+  const folder=join(root,'outputs','dispatch-resources');
+  const dir=await realpath(folder).catch(()=>null);
+  if(!dir||!inside(root,dir))return [];
+  const locks=[];
+  for(const name of await readdir(dir)){
+    if(!/^[a-f0-9]{64}\.json$/.test(name))continue;
+    try{
+      const path=join(dir,name),info=await lstat(path);
+      if(!info.isFile()||info.size>32000)continue;
+      const lock=JSON.parse(await readFile(path,'utf8'));
+      const [,platform,id]=/^device:(android|ios):([a-z0-9._-]{1,96})$/i.exec(lock?.resourceId)||[];
+      if(platform&&hash(lock.resourceId.toLowerCase())+'.json'===name)locks.push({platform,id,taskId:lock.taskId});
+    }catch{/* A just-released lease can disappear mid-read. */}
+  }
+  return locks;
+}
+export function applyBusy(items,locks=[],jobs=[]){
+  for(const d of items){
+    d.busy=false;delete d.taskId;delete d.busyLabel;
+    if(!d.online)continue;
+    const aliases=[d.serial?.toLowerCase(),d.id,d.id?.split('-').at(-1),d.serial&&hash(d.serial).slice(0,20)].filter(Boolean);
+    const peers=items.filter(x=>x.platform===d.platform&&x.online);
+    const lease=locks.find(lock=>lock.platform===d.platform&&(aliases.includes(String(lock.id).toLowerCase())||
+      (peers.length===1||d.selected)&&!peers.some(p=>p.serial?.toLowerCase()===lock.id?.toLowerCase())));
+    const job=jobs.find(j=>j.device===d.id||(j.platform===d.platform&&(d.selected||peers.length===1)));
+    if(lease||job||d.gated||d.repairing){
+      d.busy=true;
+      d.taskId=lease?.taskId||job?.taskId||'';
+      d.busyLabel=d.repairing?'正在准备设备':job?.label||(lease?'测试派单占用':'Appium 会话占用');
+    }
+  }
+  return items;
+}
+
+export class DeviceHistory{
+  constructor(home,workspace){this.path=join(home,'devices-'+hash(workspace).slice(0,16)+'.json');this.records=new Map();this.loaded=false;}
+  async load(){
+    if(this.loaded)return;
+    const stored=await readJson(this.path,[]).catch(()=>[]);
+    this.records=new Map((Array.isArray(stored)?stored:[]).filter(d=>d&&/^(android|ios)-[0-9a-f]{24}$/.test(d.id)&&['android','ios'].includes(d.platform)).map(x=>[x.id,x]));
+    this.loaded=true;
+  }
+  async persist(){
+    const items=[...this.records.values()].sort((a,b)=>b.lastSeen-a.lastSeen).slice(0,64);
+    this.records=new Map(items.map(i=>[i.id,i]));
+    await atomic(this.path,JSON.stringify(items));
+  }
+  async merge(found,enabled,at=Date.now()){
+    await this.load();
+    const records=this.records,seen=new Set(),rows=[];let changed=false;
+    for(const incoming of found){
+      const id=deviceId(incoming.platform,incoming.serial);
+      if(seen.has(id))continue;
+      seen.add(id);
+      const saved=records.get(id);
+      const name=(incoming.name||saved?.name||'手机').slice(0,76);
+      const meta={id,platform:incoming.platform,masked:incoming.transient?'USB':mask(incoming.serial),name,
+        connection:incoming.connection,simulated:!!incoming.simulated,lastSeen:incoming.connected===false?saved?.lastSeen||at:at};
+      if(!incoming.transient&&(!saved||at-saved.lastSeen>90000||saved.name!==name||saved.connection!==meta.connection)){
+        records.set(id,meta);changed=true;
+      }
+      rows.push({...incoming,...meta,connected:incoming.connected!==false});
+    }
+    for(const prior of records.values())if(!seen.has(prior.id)&&enabled.includes(prior.platform)){
+      rows.push({...prior,online:false,connected:false,selected:false,busy:false,label:'离线',state:'disconnected'});
+    }
+    if(changed)await this.persist();
+    return rows.sort((a,b)=>Number(b.online)-Number(a.online)||Number(b.connected)-Number(a.connected)||b.lastSeen-a.lastSeen);
+  }
+  async forget(id){if(this.records.delete(id))await this.persist();}
+}

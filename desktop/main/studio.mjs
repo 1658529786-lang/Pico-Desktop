@@ -1,0 +1,852 @@
+import {BrowserWindow,dialog,clipboard,shell} from 'electron';
+import {existsSync,readFileSync} from 'node:fs';
+import {join,relative,resolve,dirname,basename,extname} from 'node:path';
+import {realpath,readFile,lstat,readdir,mkdir} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {spawn} from 'node:child_process';
+import {defaults,isId,spec,iosPort} from '../shared/schema.mjs';
+import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,normalize,scrub,provision,validateProject,inside,publicConfig,executionEnv,runtimePaths} from './config.mjs';
+import {devices,ProcessMonitor,detect,mask,listening,hudHostAge} from './system.mjs';
+import {ProjectReader} from './tasks.mjs';
+import {Jobs,services} from './jobs.mjs';
+import {AgentHud,connectHudService,hudIssue} from './agents.mjs';
+import {Hardware,validateWda} from './hardware.mjs';
+import {readiness,readLocks} from './readiness.mjs';
+import {Updates} from './updates.mjs';
+import {installUponExit} from './install-update.mjs';
+import {releasePage} from './release.mjs';
+import {personal} from './config.mjs';
+import {TeamLibrary} from './team.mjs';
+import {syncProject} from './team-project.mjs';
+import {teamUrl} from './note-policy.mjs';
+import {checkProject,owners} from './project-check.mjs';
+import {readLocation,chooseLocation,projectAt,storeLocation,openLocation} from './storage.mjs';
+import {addMaterials,selection,fileFilters} from './materials.mjs';
+import {readRun} from './qa-run.mjs';
+import {projectChats} from './codex-chats.mjs';
+import {integration,rebuildManaged,openCodex,handoffPrompt,terminalCommand,viaAgentHud,queueCodex} from './codex.mjs';
+import {projects,branches,syncRepo,localProjects,inspectRepo,reposRoot,repoPath,knownProjects,ccBrief,verifyHead} from './gitlab.mjs';
+
+const external={team:teamUrl,releases:releasePage,codex:'https://developers.openai.com/codex/app/windows/',mcp:'https://developers.openai.com/codex/mcp/',
+  apple:'https://apps.microsoft.com/detail/9np83lwlpz9k',android:'https://developer.android.com/studio/run/oem-usb?hl=zh-cn',
+  ios:'https://support.apple.com/zh-cn/108643',wda:'https://appium.github.io/appium-xcuitest-driver/latest/getting-started/provisioning-profile/',
+  agent:'https://github.com/jazzenchen/agent-hud-open/tree/v0.6.6',gitlab:'https://git.tgnsz.com/-/user_settings/personal_access_tokens',
+  frontend:'https://git.tgnsz.com/hospital-web',backend:'https://git.tgnsz.com/healthhospital',
+  wechat:'https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html'};
+const safeOpen = async (root,rel='.',folder=true) => {
+  const path=await realpath(join(root,rel)).catch(()=>null);
+  if(!path||!inside(await realpath(root),path))throw new Error('未找到对应的项目目录或文件。');
+  if(folder&&!(await lstat(path)).isDirectory())throw new Error('目标不是目录。');
+  if(!folder&&!['.md','.txt'].includes(extname(path).toLowerCase()))throw new Error('仅能打开说明和报告。');
+  const error=await shell.openPath(path);
+  if(error)throw new Error('无法打开，建议在文件夹中查看。');
+};
+const emptyData=()=>({tasks:[],runs:[],service:[],issues:[],devices:[],deviceIssues:[],processes:[],jobs:[],checkedAt:0,
+  agent:{online:false,sessions:[],providers:[],quotas:[],billing:[],accounts:[]},ports:[],scanning:true});
+export class Studio {
+  constructor({home,rt,template,emit,win,settings,exitToInstall}) {
+    Object.assign(this,{home,rt,template,emit,win,settings,exitToInstall});
+    this.boot=home;
+    const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
+    const {publicKey}=JSON.parse(readFileSync(new URL('../shared/update-key.json',import.meta.url),'utf8'));
+    this.updateOptions={rt,version,publicKey,change:()=>this.notify(),blocker:()=>this.updateBlocker()};
+    this.bindHome({path:home,custom:false,project:projectAt(home)});
+    this.data=emptyData();
+    this.attachments=new Map();
+    this.generation=0;this.repoNames=new Set(knownProjects);this.repoViews=new Map();
+    this.pub=null;this.proc=new ProcessMonitor();this.tasksPending=null;this.timers=[];this.changed=[];this.deviceMap=new Map();
+  }
+  bindHome(state){
+    this.storage=state;
+    this.home=state.error?this.boot:state.path;
+    this.bundled=projectAt(this.home);
+    this.updates?.close();
+    this.updates=new Updates({home:this.home,...this.updateOptions});
+  }
+  async checkStorage(){
+    const saved=this.storage;
+    if(!saved?.custom||!this.config)return;
+    const actual=await readLocation(this.boot);
+    if(saved!==this.storage)throw Error('数据目录正在切换，稍后再试。');
+    if(actual.error||!actual.custom||actual.id!==saved.id||actual.path!==saved.path){
+      this.data.storageError='数据盘不可用。请接回原磁盘。若盘符已更改，请在空闲时重启 Pico 并选择「定位原数据」。';
+      throw Error(this.data.storageError);
+    }
+    this.data.storageError='';
+  }
+  async init() {
+    this.bindHome(await readLocation(this.boot));
+    if(this.storage.error){
+      this.env=await detect(this.rt,{...defaults,workspace:this.bundled});
+      return;
+    }
+    await this.updates.init();
+    try {
+      const c=await loadConfig(this.home);
+      if(c) {
+        if(c.mode==='bundled')this.changed=await provision(this.template,this.bundled);
+        const workspace=await validateProject(c.mode==='bundled'?this.bundled:c.workspace);
+        const {config,adjusted,missing}=rebaseOptions(c,workspace);
+        if(adjusted.length){
+          const backup=await backupSettings(this.home);
+          await saveConfig(this.home,config);
+          this.migration={adjusted,backup,missing};
+        }else if(missing.length)this.migration={adjusted,missing};
+        await this.use(config);
+      }
+    }catch(e){this.initError='原项目或个人设置无法打开，原文件已保留。请重新选择项目并使用本人的凭据。'+e.message;}
+    if(!this.config)this.env=await detect(this.rt,{...defaults,workspace:this.bundled});
+  }
+  async save(input) {
+    if(this.applyingProject)throw Error('正在同步团队项目，请稍后再保存。');
+    if(this.saving||this.checking)throw new Error('正在保存或检查接入，请稍后再试。');
+    this.saving=true;
+    try{
+      if(this.team?.publishing)throw new Error('请等知识库提交完成后再更换设置。');
+      if(this.jobs?.active.length)throw new Error('请等本地执行结束并停止已启动的服务后再更换执行设置。');
+      const c=normalize(input,this.config);
+      if(input.storageKey){
+        const plan=this.takeLocation(input.storageKey);
+        if(this.config||plan.existing)throw Error('请在测试工作区中单独迁移数据。');
+        if(c.mode==='existing')c.workspace=await validateProject(c.workspace);
+        else c.workspace=plan.project;
+        c.projectMcp=input.connectMcp===true;
+        await storeLocation({boot:this.boot,state:this.storage,plan,initialize:async stage=>{
+          if(c.mode==='bundled')await provision(this.template,projectAt(stage));
+          await saveConfig(stage,c);
+        }});
+        this.bindHome(await readLocation(this.boot));
+        if(this.storage.error)throw Error(this.storage.error);
+        await this.updates.init();
+        this.initError='';
+        await this.use(c,c.projectMcp);
+        return this.snapshot();
+      }
+      if(this.storage.error)throw Error(this.storage.error);
+      if(c.mode==='bundled') {
+        c.workspace=this.bundled;
+        if(!this.config||this.config.mode!=='bundled')this.changed=await provision(this.template,c.workspace);
+      } else this.changed=[];
+      c.workspace=await validateProject(c.workspace);
+      const switching=!this.config||c.workspace!==this.config.workspace||c.mode!==this.config.mode;
+      c.projectMcp=switching?input.connectMcp===true:this.config.projectMcp;
+      const backup=this.initError?await backupSettings(this.home):'';
+      await saveConfig(this.home,c);
+      this.initError='';
+      this.migration=backup?{backup,adjusted:['个人设置'],missing:[]}:null;
+      await this.use(c,switching&&c.projectMcp);
+      this.notify();
+      return this.snapshot();
+    }finally{this.saving=false;}
+  }
+  async preference(change) {
+    const only=['pinnedTask','overlay','appearance','motion','minimizeTray','compact'];
+    if(!this.config||Object.keys(change).some(k=>!only.includes(k)))throw new Error('显示选项无效。');
+    if(this.saving||this.checking)throw new Error('正在保存设置或检查接入。');
+    this.saving=true;
+    try {
+      const next=normalize({...this.config,...change},this.config);
+      await saveConfig(this.home,next);
+      Object.assign(this.config,next);
+      this.pub=publicConfig(next);
+      this.settings();this.notify();return this.pub;
+    }finally{this.saving=false;}
+  }
+  async use(c,connect=false) {
+    this.updates.start();
+    this.projectSync=null;
+    this.generation++;const g=this.generation;
+    this.clearTimers();this.hardware?.close();this.team?.close();await this.hud?.close();
+    const same=this.config?.workspace===c.workspace;
+    const config=personal(c,this.home);
+    const env=await detect(this.rt,config);
+    const link=await integration({config,rt:this.rt,home:this.home},connect?'enable':c.projectMcp===false?'check':'sync').catch(e=>({error:e.message}));
+    // Publish the directory, credentials summary and MCP status as one change.
+    // During disk inspection the old state still describes the previous project.
+    this.config=config;this.pub=publicConfig(c);this.env=env;this.link=link;
+    this.data=emptyData();
+    this.repoViews.clear();this.repoNames=new Set(knownProjects);this.attachments.clear();this.hudPending=null;
+    this.reader=new ProjectReader(c);
+    let meta;
+    try{meta=JSON.parse(await readFile(join(c.workspace,'.pico-manifest.json'),'utf8'));}catch{}
+    this.projectStatus={enabled:c.mode==='bundled'&&c.enabled.includes('gitlab')&&!!c.values.GITLAB_PAT,
+      starter:!!meta?.publicStarter,revision:meta?.team?.revision||0,total:meta?.team?.total||0,busy:false,error:'',at:0};
+    this.team=new TeamLibrary({home:this.home,config:c,git:this.env.git,change:()=>{if(this.generation===g)this.notify();}});
+    const team=this.team;
+    this.hud=new AgentHud(this.rt,this.env.hud);
+    if(!same)this.jobs=new Jobs({rt:this.rt,config:c,change:done=>{
+      this.notify();
+      if(done)setTimeout(async()=>{
+        if(['checkAndroid','checkIos','wda','tunnel','image'].includes(done.type)){
+          await this.readDevices(true).catch(()=>{});this.notify();
+        }
+        if(['intake','codexTest','resume','plan'].includes(done.type)){
+          await this.readDevices(true).catch(()=>{});
+          if(done.taskId)this.sniffed.add(done.taskId);
+        }
+        await this.readTasks(true);
+      },150);
+    }});
+    else this.jobs.config=c;
+    this.alertSeen=new Map();this.sniffed=new Set();this.lastHint=null;this.firstScan=true;
+    this.devicesPending=null;
+    this.hardware=new Hardware({home:this.home,rt:this.rt,config:c,change:()=>this.notify(),
+      refresh:force=>{if(g===this.generation)this.rescan(force);}});
+    if(team.enabled)await team.init().catch(e=>{team.error=scrub(e.message,c);});
+    this.settings();this.notify();
+    this.tasksPending=null;
+    const loop=(ms,fn)=>{
+      const tick=async()=>{
+        if(g!==this.generation)return;
+        try{if(!this.installing){await this.checkStorage();if(g===this.generation)await fn();}}catch(e){if(g===this.generation)this.data.monitorError=scrub(e.message,c);}
+        if(g===this.generation){this.notify();const timer=setTimeout(()=>{this.timers=this.timers.filter(t=>t!==timer);void tick();},ms);this.timers.push(timer);}
+      };
+      void tick();
+    };
+    loop(c.refresh*1000,()=>this.readTasks());
+    loop(4000,()=>this.readDevices());
+    loop(Math.max(9000,c.refresh*1000),()=>this.readProcesses());
+    if(c.agentHud){
+      if(c.startAgent)void this.reconnectHud();
+      loop(Math.max(8500,c.refresh*1000),()=>this.readHud());
+    }
+    if(this.projectStatus.enabled)loop(15*60000,()=>this.pullProject());
+    if(team.enabled){
+      loop(15*60000,()=>this.syncTeam(true));
+      loop(60000,async()=>{if(!team.busy){await team.reload();await team.scan();}});
+    }
+  }
+  async pullProject(force=false){
+    if(!this.projectStatus?.enabled)return;
+    if(this.projectSync)return this.projectSync;
+    const g=this.generation,config=this.config,status=this.projectStatus;
+    const ready=()=>g===this.generation&&!this.installing&&!this.moving&&!this.jobs?.active.length&&
+      !this.data.tasks.some(t=>['running','starting'].includes(t.status))&&!this.data.devices.some(d=>d.busy);
+    if(!ready()){
+      if(force)throw Error('当前有任务或设备在使用，空闲后再同步。');
+      return;
+    }
+    status.busy=true;status.error='';this.notify();
+    const run=async()=>{
+      try{
+        const result=await syncProject({home:this.home,config,git:this.env.git,publicKey:this.updateOptions.publicKey,
+          version:this.updateOptions.version,force,guard:async()=>{
+            if(!ready()||(await readLocks(config.workspace)).length||existsSync(join(config.workspace,'outputs/runs/ios.lock'))||
+              !ready()||this.saving)return false;
+            this.applyingProject=true;
+            return true;
+          }});
+        if(g!==this.generation)return;
+        if(result.enabled){
+          if(result.changed?.length||force)this.changed=result.changed;
+          Object.assign(status,{revision:result.revision,total:result.total,starter:false,at:Date.now()});
+          if(this.jobs&&(!status.at||force||result.applied))this.jobs.tools=[];
+          if(result.applied&&g===this.generation)this.env=await detect(this.rt,config);
+        }
+      }catch(e){
+        status.error=scrub(e.message||'',config).replace(/https?:\/\/\S+/g,'GitLab').slice(0,170);
+        if(!/^[\u4e00-\u9fff]|^GitLab /.test(status.error))status.error='同步未完成，请检查 GitLab 访问权限与网络。';
+      }finally{
+        this.applyingProject=false;status.busy=false;
+        if(g===this.generation){this.projectSync=null;this.notify();}
+      }
+      return {...status};
+    };
+    this.projectSync=run();return this.projectSync;
+  }
+  async syncTeam(force=false){
+    const team=this.team;
+    if(!team?.enabled)return team?.snapshot();
+    try{return await team.sync(force);}
+    catch(e){team.error=scrub(e.message,team.config);this.notify();return team.snapshot();}
+  }
+  async beforeAnalysis(){
+    if(!this.team?.enabled)return;
+    let timer;
+    try{
+      await Promise.race([this.syncTeam(),new Promise(ok=>{timer=setTimeout(ok,2200);})]);
+    }finally{clearTimeout(timer);}
+  }
+  clearTimers(){for(const t of this.timers)clearTimeout(t);this.timers=[];}
+  async close(){++this.generation;this.updates.close();this.clearTimers();this.hardware?.close();this.team?.close();clearTimeout(this.plug);await this.hud?.close();}
+  async readTasks(force=false) {
+    if(!this.reader)return;
+    if(this.tasksPending) {
+      if(!force)return this.tasksPending;
+      await this.tasksPending;
+    }
+    const reader=this.reader;
+    const action=reader.read(force).then(result=>{
+      if(reader!==this.reader)return;
+      let intake=false;
+      for(const task of result.tasks){
+        const signature=task.needs.join(',')+'|'+task.dispatchCount+'|'+task.criterionCount;
+        const previous=this.alertSeen.get(task.id);
+        if(!this.firstScan&&!previous)intake=true;
+        if(task.needs.length&&(
+          (!this.firstScan&&previous!==signature)||
+          (this.firstScan&&['running','waiting','queued'].includes(task.status))
+        ))this.sniffed.add(task.id);
+        this.alertSeen.set(task.id,signature);
+      }
+      if(intake){void this.syncTeam();this.rescan();}
+      this.firstScan=false;
+      Object.assign(this.data,result,{checkedAt:Date.now(),scanning:false,projectError:''});
+      this.notify();
+    }).catch(e=>{if(reader===this.reader){this.data.scanning=false;this.data.projectError='无法读取全部项目记录，保留最近结果。'+scrub(e.message,this.config);this.notify();}});
+    this.tasksPending=action;
+    await action;
+    if(this.tasksPending===action)this.tasksPending=null;
+  }
+  rescan(force=true){
+    clearTimeout(this.plug);
+    this.plug=setTimeout(()=>{this.checkStorage().then(()=>this.readDevices(force)).then(()=>this.notify()).catch(()=>{});},450);
+  }
+  async readDevices(force=false) {
+    if(!this.hardware)return;
+    if(this.devicesPending){
+      if(!force)return this.devicesPending;
+      await this.devicesPending;
+    }
+    const action=this.scanDevices(force).finally(()=>{if(this.devicesPending===action)this.devicesPending=null;});
+    this.devicesPending=action;
+    return action;
+  }
+  async scanDevices(force) {
+    const c=this.config;
+    const d=await this.hardware.read(this.jobs.active,force);
+    if(!d||c!==this.config)return;
+    const endpoints=[['提测服务',c.port],['回归 MCP',18766],['Appium MCP',4331],['iOS 检查器',iosPort(c)],['海南小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_HN_WS_PORT||9423)],['银川小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_WS_PORT||9437)]];
+    const ports=await Promise.all(endpoints.map(async ([name,port])=>({name,port,listening:await listening(port)})));
+    if(c!==this.config)return;
+    this.data.ports=ports;
+    this.deviceMap.clear();
+    for(const [id,device] of this.hardware.raw)this.deviceMap.set(id,device.serial);
+    this.data.devices=d.items;
+    if(d.repaired.some(item=>!this.data.repaired?.includes(item))){
+      const next=await detect(this.rt,c);
+      if(c!==this.config)return;
+      this.env=next;
+    }
+    this.data.driver=d.driver;this.data.repaired=d.repaired;
+    this.data.deviceIssues=d.issues;
+    this.data.deviceTime=d.checkedAt;
+  }
+  async readProcesses() {
+    const p=await this.proc.read();
+    this.data.processes=p.items;
+    this.data.processTime=p.checkedAt;
+    this.data.processError=p.error;
+  }
+  setHud(hud,s) {
+    if(s.online){
+      for(const item of s.sessions){
+        const meta=hud.known.get(item.id);
+        item.sameProject=!!meta?.cwd&&relative(resolve(meta.cwd),this.config.workspace)==='';
+      }
+    }
+    this.data.agent=s;
+  }
+  async readHud() {
+    if(!this.config?.agentHud||this.hudPending||this.installing)return;
+    const hud=this.hud,g=this.generation;
+    const s=await hud.snapshot();
+    if(this.hud!==hud||this.generation!==g||this.installing)return;
+    // Preserve the last actionable diagnosis until the service changes state.
+    if(s.reason==='offline'&&['stopped','launch'].includes(this.data.agent.reason))return;
+    this.setHud(hud,s);
+  }
+  reconnectHud() {
+    if(this.hudPending)return this.hudPending;
+    const previous=this.hud,g=this.generation;
+    const hud=this.hud=new AgentHud(this.rt,this.env.hud);
+    const current=()=>this.hud===hud&&g===this.generation&&!this.installing;
+    const progress=message=>{
+      if(!current())return;
+      this.data.agent={...emptyData().agent,connecting:true,message};this.notify();
+    };
+    const attempt=(async()=>{
+      progress('正在重建本机连接…');
+      await previous?.close();
+      if(!current())return false;
+      const state=await connectHudService({progress,current,snapshot:()=>hud.snapshot(),
+        hostAge:()=>hudHostAge(hud.bin),launch:()=>this.openAgent(true)}).catch(e=>hudIssue(e));
+      if(!current())return false;
+      this.setHud(hud,state);
+      this.notify();
+      return state.online;
+    })().finally(()=>{if(this.hudPending===attempt)this.hudPending=null;});
+    this.hudPending=attempt;
+    return attempt;
+  }
+  snapshot() {
+    const data=this.data;
+    const jobs=this.jobs?.list()||[];
+    const tasks=data.tasks.map(t=>{
+      const job=jobs.find(j=>j.type==='codexTest'&&j.taskId===t.id);
+      const row={...t,deviceCheck:readiness(t.needs,data.devices,this.env,this.pub,data.deviceTime,t.id)};
+      if(job&&!job.finished)return {...row,step:job.step,status:'running',at:Math.max(t.at,job.started)};
+      if(job&&['blocked','error','stopped'].includes(job.state)&&['idle','partial','review'].includes(t.status)&&job.finished>=t.at)
+        return {...row,status:job.state,step:job.step};
+      return row;
+    });
+    if(this.sniffed?.size&&data.deviceTime){
+      for(const t of tasks){
+        if(!this.sniffed.has(t.id))continue;
+        this.sniffed.delete(t.id);
+        if(!t.deviceCheck.warnings.length)continue;
+        this.lastHint={id:t.id,key:randomUUID()};break;
+      }
+    }
+    const warning=tasks.find(t=>t.id===this.lastHint?.id&&t.deviceCheck.warnings.length);
+    if(this.lastHint&&!warning)this.lastHint=null;
+    return {home:this.bundled,storage:{...this.storage,progress:this.moving,last:this.lastMove},config:this.pub,updates:this.updates.snapshot(),defaults:{...defaults,workspace:this.bundled},env:this.env,link:this.link,initError:this.initError,
+      migration:this.migration,modified:this.changed,projectStatus:this.projectStatus,team:this.team?.snapshot(),root:this.config?reposRoot(this.config):'',...data,tasks,advisory:this.lastHint,jobs};
+  }
+  notify() {if(this.env)this.emit(this.snapshot());}
+  async confirm(title,message,detail,yes='继续') {
+    const {response}=await dialog.showMessageBox(this.win(),{type:'question',title:'Pico · '+title,message,
+      detail,buttons:[yes,'取消'],cancelId:1,defaultId:1,noLink:true});
+    if(response!==0)throw new Error('已取消');
+  }
+  async pickLocation(mode){
+    if(this.saving||this.checking)throw Error('请先等待设置操作结束。');
+    const reconnect=mode==='reconnect';
+    const pick=await dialog.showOpenDialog(this.win(),{
+      title:reconnect?'定位原来的 Pico 数据文件夹':'选择磁盘或文件夹，Pico 会在其中创建独立数据目录',
+      buttonLabel:reconnect?'定位数据':'选择位置',properties:['openDirectory','createDirectory']
+    });
+    if(pick.canceled||!pick.filePaths[0])return null;
+    const plan=await chooseLocation({boot:this.boot,state:this.storage,selected:pick.filePaths[0],
+      workspace:this.config?.workspace,installation:dirname(this.rt),
+      mode:reconnect?'reconnect':this.config||this.storage.error?'new':'first'});
+    if(!plan)return null;
+    this.locationPlan=plan;
+    return {key:plan.key,path:plan.path,existing:!!plan.existing,project:plan.project};
+  }
+  takeLocation(key){
+    if(!key||key!==this.locationPlan?.key)throw Error('请重新选择数据位置。');
+    return this.locationPlan;
+  }
+  async reopenLocation(key){
+    if(this.config||this.saving||this.checking)throw Error('当前工作区已经打开。');
+    this.saving=true;
+    try{
+      if(key){
+        const plan=this.takeLocation(key);
+        await this.confirm('数据位置','打开这里的 Pico 数据？',
+          plan.path+'\n\n请只打开你信任的个人目录。项目会在本机运行，使用其他 Windows 账户时需要重新填写凭据。','打开数据');
+        await openLocation(this.boot,plan);
+      }
+      this.initError='';await this.init();
+      if(this.storage.error)throw Error(this.storage.error);
+      this.locationPlan=null;this.notify();
+      return this.snapshot();
+    }finally{this.saving=false;}
+  }
+  async moveLocation(key){
+    const plan=this.takeLocation(key),source=this.storage;
+    const blocked=()=>this.projectStatus?.busy||this.saving||this.checking||this.updates.busy||this.hardware?.opening||
+      this.hardware?.driver?.state==='busy'||this.repoBusy||this.updateBlocker();
+    if(!this.config||plan.existing||blocked())throw Error('请等待当前任务、服务、下载和同步结束后再迁移。');
+    await this.confirm('数据位置','迁移数据并切换到新位置？',
+      '当前位置\n'+source.path+'\n\n新位置\n'+plan.path+
+      '\n\n请先暂停外部程序对这些文件的写入。Pico 会复制并校验内置工作区、任务、知识库与设置，保留原目录作为备份。已连接的外部项目保持原位。','迁移并切换');
+    if(plan!==this.locationPlan||source!==this.storage||!this.config||blocked())throw Error('当前状态已变化，请重新选择。');
+    this.saving=true;
+    let stopped=false;
+    try{
+      await this.readTasks(true);
+      if(this.updates.busy||this.jobs?.active.length||this.team?.busy||this.hardware?.work.size||
+        this.data.tasks.some(t=>['running','starting'].includes(t.status))||
+        (await readLocks(this.config.workspace)).length||existsSync(join(this.config.workspace,'outputs/runs/ios.lock')))
+        throw Error('测试或设备仍在使用，空闲后再迁移数据。');
+      const progress=p=>{this.moving={path:plan.path,...p};this.notify();};
+      progress({step:'正在检查文件',done:0,count:0});
+      await this.close();stopped=true;
+      await Promise.allSettled([this.devicesPending,this.tasksPending,this.team?.work]);
+      const result=await storeLocation({boot:this.boot,state:source,plan,progress});
+      this.lastMove={from:source.path,...result};
+      this.locationPlan=null;
+    }finally{
+      try{
+        if(stopped){
+          this.initError='';this.migration=null;this.changed=[];
+          this.reader=null;this.config=null;this.pub=null;this.jobs=null;
+          this.team=null;this.hardware=null;this.hud=null;this.link=null;
+          this.data=emptyData();
+          await this.init();
+        }
+      }finally{this.saving=false;this.moving=null;this.notify();}
+    }
+    if(this.storage.error||this.initError)throw Error(this.storage.error||this.initError);
+    return this.snapshot();
+  }
+  async browse({type}) {
+    const dir=type==='folder', attachment=type==='prd';
+    const opt={title:dir?'选择目录':attachment?'选择提测材料':'选择文件',properties:[dir?'openDirectory':'openFile'],
+      ...(!dir&&{filters:attachment?[{name:'需求文档',extensions:['txt','md','xlsx']}]:[{name:'所有文件',extensions:['*']}]})};
+    const result=await dialog.showOpenDialog(this.win(),opt);
+    if(result.canceled||!result.filePaths[0])return null;
+    const path=result.filePaths[0];
+    if(!attachment)return path;
+    const id=randomUUID();this.attachments.set(id,path);
+    return {id,name:basename(path),xlsx:extname(path).toLowerCase()==='.xlsx'};
+  }
+  async openAgent(background=false) {
+    if(!this.env.hud)throw new Error('找不到 Pico HUD 程序。');
+    const child=spawn(this.env.hud,[],{cwd:dirname(this.env.hud),detached:true,windowsHide:background,stdio:'ignore'});
+    await new Promise((ok,fail)=>child.once('spawn',ok).once('error',()=>fail(new Error('未能启动 Pico HUD。'))));
+    child.unref();
+    if(!background)setTimeout(()=>{if(this.hud)this.readHud().then(()=>this.notify()).catch(()=>{});},1800);
+    return '已启动会话服务，可在系统托盘管理插件和来源。';
+  }
+  async job(input) {
+    const c=this.config;
+    if(this.applyingProject||this.projectStatus?.starter&&this.projectSync)await this.projectSync;
+    if(this.config!==c||this.applyingProject)throw Error('项目正在切换，请刷新后重试。');
+    let data={type:input.type,taskId:input.taskId,query:input.query,caseId:input.caseId,platform:input.platform};
+    if(data.type==='codexTest'||data.type==='intake'&&input.body?.fileIds){
+      const registerOnly=data.type==='intake',b=input.body||{},id=data.taskId;
+      const task=id&&this.data.tasks.find(t=>t.id===id&&id.startsWith('chat-prd-'));
+      if(id&&!task)throw Error('原任务不存在，请刷新任务列表。');
+      const files=selection(this.attachments,b.fileIds);
+      if(!id&&!files.length&&!b.text?.trim())throw Error('请先放入一份 PRD。');
+      const environment=task?.environment||b.environment||c.environment;
+      if(!['qa','stage','product'].includes(environment))throw Error('请核对测试环境。');
+      const approvedProduction=environment==='product'&&!registerOnly;
+      if(approvedProduction)await this.confirm('生产环境','在生产环境启动只读核对？','仅执行已授权的只读验证，不提交订单、支付或修改线上数据。','只读核对');
+      if(c!==this.config||this.saving)throw Error('工作区正在切换。');
+      const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
+      return this.jobs.prd({body,id,files,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+        sync:()=>this.beforeAnalysis(),
+        inspect:async taskId=>{
+          this.sniffed.add(taskId);
+          await Promise.all([this.readDevices(true),this.readTasks(true)]);
+          const current=this.data.tasks.find(t=>t.id===taskId);
+          const checks=readiness(current?.needs,this.data.devices,this.env,this.pub,this.data.deviceTime,taskId);
+          this.notify();
+          return checks.checks.map(c=>c.label+' · '+c.reason).join('。')||'请根据需求核对实际终端。';
+        }
+      });
+    }
+    if(data.type==='intake') {
+      void this.readDevices().then(()=>this.notify()).catch(()=>{});
+      const b=input.body||{};
+      const path=b.fileId&&this.attachments.get(b.fileId);
+      if(b.fileId&&!path)throw new Error('请重新选择附件。');
+      if(!path&&!b.text?.trim())throw new Error('请粘贴正文或选择本机附件。');
+      data.body={...(path?{path}:{text:b.text}),...(path&&extname(path).toLowerCase()==='.xlsx'&&{sheet:b.sheet,range:b.range}),
+        ...(b.title?.trim()&&{title:b.title.trim()}),...(b.fresh&&{cycleId:'cycle-'+randomUUID()}),
+        scope:{...(b.subject?.trim()&&{subject:b.subject.trim()}),...(b.environment&&{environment:b.environment})}};
+    }else if(['checkAndroid','checkIos'].includes(data.type)){
+      const ios=data.type==='checkIos',platform=ios?'ios':'android';
+      const find=()=>this.data.devices.find(d=>d.id===input.device&&d.online&&d.platform===platform);
+      const item=find();
+      if(!item||item.busy)throw new Error('请确认目标设备在线且空闲。');
+      await this.confirm('设备验证','在 '+item.name+' 建立 Appium 原生会话？',
+        (ios?'通过已签名的 WDA 验证连接。':'可能安装 Appium 辅助组件。')+'仅核对窗口尺寸与原生控件，结束后释放本次会话。确认手机已解锁且空闲后继续。','开始验证');
+      await this.readDevices(true);
+      const now=find();
+      if(!now||now.busy||this.jobs.active.some(j=>j.device===input.device))throw Error('设备已离线或已被其他任务占用。');
+      if(ios&&(!now.wda||!['ready','onDemand'].includes(now.tunnel)))throw Error('请先核对 WDA 和原生控制隧道。');
+      data.serial=this.deviceMap.get(input.device);
+      data.device=input.device;data.version=now.version;
+    }else if(data.type==='run') {
+      const row=(await this.reader.catalog()).find(x=>x.id===input.caseId);
+      if(!row)throw new Error('找不到已登记用例。');
+      await this.confirm('个人运行','运行「'+row.name+'」及关联用例？','使用独立编号和当前授权配置，可能操作目标页面、设备或测试数据。正式提测请从原任务交给 Codex 串行派单。','开始运行');
+    }else if(Object.hasOwn(services,data.type)) {
+      const def=services[data.type];
+      const details={service:'本地服务将读取已有队列，并可能按授权执行排队任务。',mcp:'允许本机客户端调用回归工具，可能包含写操作，仅在受信任的电脑上开启。',appium:'允许本机 MCP 客户端控制已授权设备。',ios:'请先在目标 iPhone 中开启 Web 检查器。'};
+      await this.confirm('启动服务','在本机启动 '+def.label+'？',details[data.type]+'\n127.0.0.1 · 端口 '+(data.type==='service'?c.port:data.type==='ios'?iosPort(c):def.port),'启动');
+    }
+    if(['intake','resume','search','report','plan'].includes(data.type))await this.beforeAnalysis();
+    if(c!==this.config)throw new Error('项目已切换。');
+    return this.jobs.start(data);
+  }
+  updateBlocker(){
+    if(this.applyingProject)return '正在写入团队用例，请稍后再更新。';
+    if(this.saving||this.checking||this.team?.publishing||this.team?.busy||this.hardware?.work.size)return '正在保存设置、同步知识或准备设备，请完成后再更新。';
+    if(this.jobs?.active.length)return '请先结束本地操作或停止 Pico 启动的服务。';
+    if(this.data.tasks.some(t=>['running','starting'].includes(t.status))||this.data.devices.some(d=>d.busy))return '还有测试正在运行或设备被占用，请空闲后更新。';
+    return '';
+  }
+  async applyUpdate(){
+    if(this.updateBlocker())throw Error(this.updateBlocker());
+    const next=this.updates.snapshot().available;
+    if(!next||this.updates.snapshot().state!=='ready')throw Error('请先完成下载与校验。');
+    await this.confirm('软件更新','重启并安装 Pico '+next+'？',
+      '请先保存工作并关闭使用随包组件的服务、设备隧道及 MCP。Pico 将退出并重新打开。个人设置、工作区与任务记录保留。','重启更新');
+    if(this.installing||this.updates.snapshot().available!==next)throw Error('更新状态已变化。');
+    this.installing=true;
+    try{
+      await this.readTasks(true);
+      if((await readLocks(this.config.workspace)).length||existsSync(join(this.config.workspace,'outputs/runs/ios.lock')))throw Error('项目仍有设备占用记录，请结束原测试再更新。');
+      await this.hud?.close();
+      await this.updates.install(meta=>installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath}));
+      this.exitToInstall();
+      return true;
+    }catch(e){this.installing=false;if(this.data.agent.connecting)this.data.agent=emptyData().agent;throw e;}
+  }
+  async action(name,data={}) {
+    if(name==='get')return this.snapshot();
+    if(this.installing)throw Error('Pico 正在准备重启。');
+    if(this.moving)throw Error('正在迁移数据，请稍候。');
+    if(!['stop','result','copy','prd.remove'].includes(name))await this.checkStorage();
+    if(name==='storage.choose')return this.pickLocation(data.mode);
+    if(name==='storage.retry'||name==='storage.open')return this.reopenLocation(name==='storage.open'?data.key:null);
+    if(name==='storage.move')return this.moveLocation(data.key);
+    if(name==='storage.folder'&&this.config)return shell.openPath(this.home);
+    if(name==='browse')return this.browse(data);
+    if(name==='settings')return this.save(data);
+    if(this.saving&&name!=='copy')throw Error('项目设置正在切换，请稍后再试。');
+    if(name==='copy') {
+      if(typeof data.text!=='string'||data.text.length>1000000)throw new Error('请先选择要复制的内容。');
+      clipboard.writeText(data.text);return true;
+    }
+    if(name==='site'&&Object.hasOwn(external,data.id))return shell.openExternal(external[data.id]);
+    if(name==='detect')return detect(this.rt,normalize(data,this.config));
+    const c=this.config;
+    if(!c)throw new Error('请先完成首次配置。');
+    const hud=this.hud;
+    if(name.startsWith('agent.')&& !c.agentHud && name!=='agent.open')throw new Error('请在设置中启用 Pico HUD。');
+    switch(name) {
+      case 'prd.chats':{
+        const rows=await projectChats(c,this.data.tasks,data);
+        if(c!==this.config)throw Error('项目已切换。');
+        return rows.map(row=>row.state==='running'&&!this.jobs.active.some(j=>j.threadId===row.threadId)?{...row,state:'stale'}:row);
+      }
+      case 'prd.pick':{
+        const out=await dialog.showOpenDialog(this.win(),{title:'选择 PRD 或补充材料',properties:['openFile','multiSelections'],filters:fileFilters});
+        if(out.canceled||this.config!==c)return [];
+        return addMaterials(this.attachments,out.filePaths.map(path=>({path})));
+      }
+      case 'prd.remove':this.attachments.delete(data.id);return true;
+      case 'updates.configure':return this.updates.configure(data);
+      case 'updates.check':return this.updates.check();
+      case 'updates.pause':return this.updates.pause();
+      case 'updates.install':return this.applyUpdate();
+      case 'preference':return this.preference(data);
+      case 'advisory.dismiss':this.lastHint=null;this.notify();return true;
+      case 'refresh':
+        if(!this.refreshing)this.refreshing=Promise.allSettled([this.readTasks(true),this.readProcesses(),this.readDevices(true),this.readHud()])
+          .finally(()=>{this.refreshing=null;this.notify();});
+        await this.refreshing;return true;
+      case 'detail':return {...this.reader.detail(data.id),background:await readRun(c,data.id)};
+      case 'project.sync':return this.pullProject(true);
+      case 'catalog':return this.reader.catalog();
+      case 'job':return this.job(data);
+      case 'result':return this.jobs.outputs.get(data.id)||'';
+      case 'stop':this.jobs.stop(data.id);return true;
+      case 'tools':if(this.applyingProject)await this.projectSync;return this.jobs.catalog();
+      case 'invoke':{
+        if(this.applyingProject)await this.projectSync;
+        const tool=this.jobs.tools.find(t=>t.name===data.name);
+        if(!tool)throw new Error('请选择可用工具。');
+        if(/knowledge|business_reference|chat_prd|test_report/.test(data.name))await this.beforeAnalysis();
+        if(!tool.query)await this.confirm('调用项目工具','执行 '+tool.name+'？','这个工具可能执行测试、修改数据或向外部系统提交信息。请核对当前主体、环境、授权与 JSON 参数。\n'+scrub(JSON.stringify(data.args),c).slice(0,500),'执行工具');
+        if(c!==this.config)throw Error('项目已切换。');
+        return this.jobs.invoke(data.name,data.args);
+      }
+      case 'team.list':return this.team.list(data.query);
+      case 'team.read':return this.team.read(data.name);
+      case 'team.edit':return this.team.edit(data);
+      case 'team.sync':return this.syncTeam(true);
+      case 'team.open':this.team.assert();return safeOpen(this.home,'团队知识库');
+      case 'team.request':{
+        this.team.assert();
+        const entry=this.team.state.submissions.find(s=>s.branch===data.branch);
+        if(!entry?.url?.startsWith(teamUrl+'/-/merge_requests')||new URL(entry.url).origin!==new URL(teamUrl).origin)throw Error('提交记录无效。');
+        return shell.openExternal(entry.url);
+      }
+      case 'team.publish':{
+        const team=this.team;
+        if(team.publishing||this.saving)throw Error('正在保存，请稍候。');
+        team.publishing=true;
+        try{return await team.publish(data.rows,data.title,(names,title)=>this.confirm('提交团队知识',
+          '将 '+names.length+' 篇笔记提交到私有团队库？',
+          teamUrl+'\n'+title+'\n\n'+names.join('\n')+'\n\n将使用你的个人令牌推送独立分支，并请求合并。请确认笔记已经脱敏。','提交并请求合并'));}
+        finally{team.publishing=false;}
+      }
+      case 'agent.reconnect':return this.reconnectHud();
+      case 'agent.open':return this.openAgent();
+      case 'agent.stats':return hud.stats(data.range,data.provider,data.force);
+      case 'agent.sessions':{
+        const s=await hud.sessions(data);
+        for(const row of s.items)row.sameProject=!!hud.known.get(row.id)?.cwd && relative(resolve(hud.known.get(row.id).cwd),c.workspace)==='';
+        return s;
+      }
+      case 'agent.targets':return hud.recipients();
+      case 'agent.jump':return shell.openExternal(hud.threadLink(data.id));
+      case 'agent.route':{
+        const target=hud.targets?.find(x=>x.id===data.id&&x.reachable!==false);
+        if(!target)throw new Error('目标会话暂不可达。');
+        return viaAgentHud(target,scrub(data.text,c));
+      }
+      case 'codex.queue':{
+        const known=hud.known.get(data.id);
+        const target=this.data.agent.sessions.find(s=>s.id===data.id);
+        if(!known || !target?.sameProject)throw new Error('请先在当前项目打开 Codex 会话。');
+        const message=scrub(data.text,c);
+        await this.confirm('投递给 Codex','向「'+target.name+'」发送以下任务？','会话 '+target.id+'\n将按用户消息入队，可能消耗额度或触发项目操作。\n\n'+message,'确认入队');
+        return queueCodex(this.env.codex,{...known,id:data.id},message,c.workspace);
+      }
+      case 'codex.prompt':return handoffPrompt(c,data.id?this.reader.detail(data.id).task:null,terminalCommand(this.rt,this.home,c.workspace));
+      case 'codex.open':return openCodex(this.env.codex,c.workspace);
+      case 'codex.backup':return safeOpen(this.home,'recovery');
+      case 'codex.link':
+      case 'codex.repair':
+      case 'codex.check':{
+        if(this.saving||this.checking)throw Error('正在保存或检查接入，请稍后再试。');
+        this.checking=true;
+        try{
+          if(name==='codex.check'){
+            const rows=await checkProject(this);
+            const live=await integration(this);
+            const repairable=rows[0].ok===false&&live.managed&&(await owners(c.workspace)).includes('sandbox');
+            this.link={...live,repairable,backup:this.link?.backup||'',repaired:this.link?.repaired};
+            this.notify();return rows;
+          }
+          if(name==='codex.repair'){
+            if(!this.link?.repairable)throw Error('请先检查连接并核对配置归属。');
+            await this.confirm('修复项目接入','使用当前 Windows 账户重新创建项目配置？',
+              '仅适用于只含 Pico 接入项的 .codex 目录。原目录保留在项目内，原文件另存到个人恢复目录。请先关闭使用此项目的 Codex 任务。','备份并修复');
+            this.link=await rebuildManaged(this);
+          }else{
+            if(typeof data.on!=='boolean')throw Error('请选择接入操作。');
+            this.link=await integration(this,data.on?'enable':'disable');
+          }
+          c.projectMcp=this.link.linked;
+          await saveConfig(this.home,c);this.pub=publicConfig(c);
+          this.notify();return this.link;
+        }finally{this.checking=false;}
+      }
+      case 'device.refresh':await this.readDevices(true);this.notify();return true;
+      case 'device.forget':{
+        const d=this.data.devices.find(v=>v.id===data.id);
+        if(!d||d.connected||d.online)throw new Error('只能移除已断开的设备记录。');
+        await this.hardware.history.forget(data.id);await this.readDevices(true);this.notify();return true;
+      }
+      case 'device.apple':{
+        const usb=this.hardware.usb;
+        if(!usb?.ios||usb.driver&&!(usb.service==='Stopped'&&!usb.disabled))throw new Error('请先连接需要驱动或服务的 iPhone。');
+        this.hardware.prepareApple(true);this.rescan();return true;
+      }
+      case 'device.image':{
+        const hw=this.hardware;
+        const d=this.data.devices.find(v=>v.id===data.id&&v.online&&v.platform==='ios');
+        if(!d||d.busy||!d.needsImage)throw Error('请重新检测当前 iPhone。');
+        await this.confirm('准备开发者镜像','为 '+d.name+' '+d.masked+' 准备开发者镜像？',
+          '优先使用本机镜像。首次准备可能需要联网下载和向 Apple 验证。请保持解锁和 USB 连接。','开始准备');
+        if(hw!==this.hardware||c!==this.config)throw Error('项目已切换。');
+        return this.jobs.external('image','准备开发者镜像',async progress=>{
+          progress({step:'正在挂载开发者镜像并核对结果…',device:d.id});
+          return {output:await hw.prepareImage(d.id)};
+        });
+      }
+      case 'device.tunnel':{
+        const hw=this.hardware;
+        const d=this.data.devices.find(v=>v.id===data.id&&v.online&&v.platform==='ios');
+        if(!d||d.busy||d.tunnel!=='approval')throw Error('请重新检测当前 iPhone。');
+        await this.confirm('启动设备隧道','为 '+d.name+' '+d.masked+' 打开 Appium 原生控制隧道？',
+          'Windows 会请求管理员授权。仅打开随包 Node.js 运行的 Appium 隧道窗口，窗口日志可能显示设备标识。请保留窗口到测试结束，再按 Ctrl+C 关闭。','继续授权');
+        if(hw!==this.hardware||c!==this.config)throw Error('项目已切换。');
+        await this.readDevices(true);
+        if(hw!==this.hardware||c!==this.config)throw Error('项目已切换。');
+        return this.jobs.external('tunnel','准备 iPhone 原生控制',async progress=>({output:await hw.prepareTunnel(d.id,progress)}));
+      }
+      case 'device.wdaRequest':{
+        const d=this.data.devices.find(v=>v.id===data.id&&v.online&&v.platform==='ios'&&!v.simulated);
+        const udid=d&&this.deviceMap.get(d.id);
+        if(!udid||!/^(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})$/i.test(udid))throw Error('请重新连接 iPhone 再试。');
+        await this.confirm('签名要求','复制这台 iPhone 的完整 UDID？','将把设备标识和签名要求复制到系统剪贴板。请只提供给团队签名人员。Pico 不会代发。','复制');
+        if(this.deviceMap.get(d.id)!==udid||!this.data.devices.some(x=>x.id===d.id&&x.online))throw Error('设备已断开，请重新连接。');
+        clipboard.writeText(['请为这台测试机制作 WebDriverAgent 开发签名的 .ipa，供 Pico 在 Windows 上安装。',d.name+' · iOS '+d.version,'UDID '+udid,'请将 UDID 加入开发描述文件，使用团队签名，WDA Bundle ID 为 com.hntgnh.qa.wda，Runner 为 com.hntgnh.qa.wda.xctrunner。','请保留签名和 embedded.mobileprovision，签名私钥留在开发机。'].join('\n'));
+        return true;
+      }
+      case 'device.wda':{
+        const d=this.data.devices.find(v=>v.id===data.id&&v.online&&v.platform==='ios');
+        if(!d||d.busy)throw new Error('需要一台已连接的空闲 iPhone。');
+        const result=await dialog.showOpenDialog(this.win(),{title:'选择已签名的团队 WDA',properties:['openFile'],filters:[{name:'WebDriverAgent',extensions:['ipa']}]});
+        if(result.canceled)return false;
+        const path=result.filePaths[0];
+        const digest=await validateWda(this.rt,path,undefined,this.deviceMap.get(d.id));
+        await this.confirm('配置 WDA','为 '+d.name+' '+d.masked+' 安装已签名的 WDA？',
+          '请仅选择团队可信的安装包。系统会检查签名和设备授权。开启自动准备时，同一台设备再次缺少 WDA 会复用这份安装包。\n'+basename(path)+' · SHA256 '+digest.slice(0,16),'安装');
+        if(c!==this.config)throw new Error('项目已切换。');
+        const hw=this.hardware;
+        return this.jobs.external('wda','安装 WebDriverAgent',async progress=>{
+          progress({device:d.id,step:'正在向已授权设备安装…'});return {output:await hw.installWda(d.id,path,digest)};
+        });
+      }
+      case 'device.use':{
+        const d=this.data.devices.find(v=>v.id===data.id);
+        if(!d?.online || !this.deviceMap.has(d.id))throw new Error('设备已离线，请刷新。');
+        const key=d.platform==='android'?'TEST_ANDROID_UDID':'TEST_IPHONE_UDID';
+        return this.save({...this.pub,values:{...this.pub.values,[key]:d.selected?'':this.deviceMap.get(d.id)}});
+      }
+      case 'open':{
+        const map={workspace:'.',inbox:'outputs/prd-inbox',knowledge:'knowledge',config:'config',outputs:'outputs',cases:'cases',skills:'skills'};
+        if(data.kind==='rt')return safeOpen(this.rt,'THIRD-PARTY.txt',false);
+        if(data.kind==='manual')return safeOpen(c.workspace,'README.md',false);
+        if(data.kind==='repo')return safeOpen(reposRoot(c),relative(reposRoot(c),repoPath(reposRoot(c),data.full)));
+        if(data.kind==='task'||data.kind==='run') {
+          const {runs}=this.reader.detail(data.id);
+          const run=data.kind==='run'?runs.find(x=>x.id===data.run):null;
+          if(run)return safeOpen(c.workspace,'outputs/runs/'+run.id);
+          if(!isId(data.id))throw new Error('请选择已登记的任务。');
+          const rel='outputs/tasks/'+data.id;
+          if(!existsSync(join(c.workspace,rel))&&runs[0])return safeOpen(c.workspace,'outputs/runs/'+runs[0].id);
+          return safeOpen(c.workspace,rel);
+        }
+        if(Object.hasOwn(map,data.kind))return safeOpen(c.workspace,map[data.kind]);
+        throw new Error('无法定位项目文件。');
+      }
+      case 'git.local':return localProjects(reposRoot(c),this.env.git);
+      case 'git.projects':{
+        if(!c.enabled.includes('gitlab')||!c.values.GITLAB_PAT)throw new Error('请先在设置中启用 GitLab 并保存令牌。');
+        const response=await projects(c.values.GITLAB_PAT);
+        if(c===this.config)for(const item of response.items)this.repoNames.add(item.full);
+        return response;
+      }
+      case 'git.branches':return branches(data.full,c.enabled.includes('gitlab')&&c.values.GITLAB_PAT);
+      case 'git.inspect':{
+        const row=await inspectRepo(reposRoot(c),data.full,this.env.git,data.branch);
+        this.repoViews.set(row.full,row);
+        return row;
+      }
+      case 'git.sync':{
+        if(!c.enabled.includes('gitlab')||!c.values.GITLAB_PAT)throw new Error('请先保存 GitLab 令牌。');
+        if(this.jobs.active.some(j=>j.type==='git'))throw new Error('请等待当前仓库同步结束。');
+        const selected=data.repos;
+        if(!Array.isArray(selected)||!selected.length||selected.length>100||selected.some(r=>!this.repoNames.has(r.full)))throw new Error('请先加载并选择有权限的仓库。');
+        return this.jobs.external('git','同步 '+selected.length+' 个仓库',async progress=>{
+          const notes=[];let failed=0;
+          for(const [index,r] of selected.entries()) {
+            const report=update=>progress({note:r.full,done:index,total:selected.length,...update});
+            report({step:'连接',percent:null});
+            try {
+              const view=await syncRepo({config:c,git:this.env.git,full:r.full,branch:r.branch,onProgress:report});
+              this.repoViews.set(r.full,view);
+              notes.push(r.full+' · '+view.ref+' @ '+view.remoteCommit+'\n'+view.dir+'\n'+view.note);
+            }catch(e){++failed;notes.push(r.full+' · '+scrub(e.message,c));}
+          }
+          return {state:failed?'error':'finished',output:notes.join('\n\n'),done:selected.length-failed,total:selected.length,step:'同步完成',percent:null};
+        });
+      }
+      case 'git.brief':{
+        if(!Array.isArray(data.repos)||!data.repos.length||data.repos.length>30)throw new Error('请选择要核对的仓库。');
+        const items=[];
+        const git=this.env.git,token=c.enabled.includes('gitlab')&&c.values.GITLAB_PAT;
+        for(const ref of data.repos){
+          if(c!==this.config)throw Error('项目已切换，请重新选择仓库。');
+          const row=await inspectRepo(reposRoot(c),ref.full,git,ref.branch);
+          items.push(await verifyHead({row,git,token}));
+        }
+        return scrub(ccBrief(items,data),c);
+      }
+      default:throw new Error('未登记的操作。');
+    }
+  }
+}

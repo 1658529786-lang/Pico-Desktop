@@ -1,0 +1,28 @@
+{
+  "name": "pico-qa-desktop",
+  "productName": "Pico",
+  "description": "测试工作台与桌面进度",
+  "private": true,
+  "version": "1.0.3",
+  "type": "module",
+  "main": "main/index.mjs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/start.mjs",
+    "test": "node scripts/check-public.mjs",
+    "package": "node scripts/package.mjs",
+    "runtime": "node scripts/runtime.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3",
+    "lucide-react": "0.577.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "playwright": "1.62.1",
+    "sharp": "0.34.5",
+    "smol-toml": "1.6.0"
+  }
+}

@@ -1,0 +1,238 @@
+import {stat, lstat, readFile, readdir, realpath} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {inside,scrub,hash} from './config.mjs';
+import {isId} from '../shared/schema.mjs';
+import {requirementsFor} from './readiness.mjs';
+
+const time=value=>typeof value==='number'?value:Date.parse(value)||0;
+const text=v=>typeof v==='string'?v.replace(/\s+/gu,' ').trim().slice(0,500):'';
+const list=v=>Array.isArray(v)?v:[];
+const byTime=(a,b)=>b.at-a.at;
+const statusOf=s=>({PASS:'passed',FAIL:'failed',BLOCKED:'blocked',ERROR:'error',NOT_RUN:'idle',RUNNING:'running',SKIP:'blocked',SKIPPED:'blocked'})[s]||'review';
+const rank=['running','starting','queued','waiting','stale','idle','blocked','error','failed','review','partial','passed','finished','untracked'];
+const live=s=>['running','starting','queued','waiting'].includes(s);
+export const prioritize=(a,b)=>(Number(live(b.status))-Number(live(a.status))) || (live(a.status)&&rank.indexOf(a.status)-rank.indexOf(b.status)) || byTime(a,b);
+const io=async (arr,fn,limit=10)=>{
+  let n=0;
+  const res=[];
+  await Promise.all(Array.from({length:Math.min(limit,arr.length)},async()=>{
+    while(n<arr.length) {const i=n++;res[i]=await fn(arr[i]);}
+  }));
+  return res;
+};
+async function folders(path) {
+  try { return (await readdir(path,{withFileTypes:true})).filter(f=>f.isDirectory()&&isId(f.name)).map(f=>f.name); }
+  catch(e) { if(e.code==='ENOENT')return []; throw e; }
+}
+function groupBy(items, key) {
+  const map=new Map();
+  for(const obj of items) {
+    const k=obj[key];
+    if(!map.has(k))map.set(k,[]);
+    map.get(k).push(obj);
+  }
+  return map;
+}
+export function summarizeDispatches(rows) {
+  const current=Array.from(groupBy(rows,'id').values()).map(attempts=>attempts.sort((a,b)=>b.attempt-a.attempt)[0]).sort(prioritize);
+  const done=current.filter(r=>r.state==='completed'&&r.hasReceipt&&['passed','failed'].includes(r.status)).length;
+  return {done,total:current.length,items:current,receipts:current.filter(r=>r.hasReceipt).length};
+}
+// The public projection deliberately omits raw PRD text, claim tokens, session credentials,
+// API payloads and full device addresses. It never calls a write-producing report command.
+export function taskView({id,requirement,report,dispatches=[],runs=[],service,at,issue}) {
+  const q=summarizeDispatches(dispatches);
+  const latest=[...groupBy([...runs].sort(byTime),'caseId').values()].map(r=>r[0]);
+  const verdict=/^- (?:业务验收：|当前测试结论 )([A-Z_]+)/m.exec(report)?.[1];
+  const channels=new Set([...list(requirement?.criteria).map(c=>c.channel),...q.items.map(d=>d.channel),...latest.map(r=>r.channel)].filter(Boolean));
+  const registered=list(requirement?.criteria);
+  const planned=new Set([...list(requirement?.plan?.cases),...registered.flatMap(c=>list(c?.plan?.cases))].map(c=>c.id).filter(Boolean));
+  const active=q.items.find(x=>live(x.status));
+  const problem=q.items.find(x=>['stale','blocked','error','review'].includes(x.status));
+  let done=0,total=0,unit='',status='idle',step='',progressKind='unknown';
+  if(q.total) {
+    done=q.done;total=q.total;unit='派单有结论';progressKind='dispatch';
+    status=active?.status||problem?.status||(q.items.some(d=>d.status==='failed')?'failed':done===total?'review':'partial');
+    step=(active||problem||q.items[0])?.step;
+  } else if(latest.length||planned.size) {
+    unit='用例有结论';progressKind='case';
+    const expected=planned.size?planned:new Set(latest.map(x=>x.caseId));
+    total=expected.size;
+    done=latest.filter(x=>expected.has(x.caseId)&&['passed','failed'].includes(x.status)).length;
+    status=['running','error','failed','blocked','stale'].find(s=>latest.some(x=>x.status===s)) || (done===total?'review':done?'partial':'idle');
+    step=latest[0]?.step || '等待执行已登记的用例';
+  } else if (registered.length) {
+    total=registered.length;unit='验收项';progressKind='criteria';step='等待设计用例或派单';
+  } else if(report) status='review';
+  else if(!requirement&&!service) status='untracked';
+  if(!active&&!['running','stale','error'].includes(status) && verdict) {
+    if(verdict==='FAIL')status='failed';
+    if(verdict==='PASS' && (!q.total||q.done===q.total)&&!problem && status!=='failed')status='passed';
+    if(verdict==='BLOCKED' && status!=='failed' && (runs.length||q.total))status='blocked';
+    if(status==='passed'&&progressKind==='criteria')done=total;
+  }
+  if(status==='review'&&!verdict&&!requirement&&done===total&&total>0)status='finished';
+  if(service && (live(service.status)||(!active&&(service.at>=at || !requirement)))) {
+    status=service.status;step=service.step;
+  }
+  if(!step && verdict)step='已生成本地报告';
+  if(issue&&!active && status!=='failed')status='stale';
+  return {id,title:text(requirement?.title)||text(/^- 需求 (.+)$/m.exec(report)?.[1])||id,
+    at:Math.max(at||0,service?.at||0,...q.items.map(d=>d.at),runs[0]?.at||0), created:time(requirement?.createdAt),
+    status,step:step||'等待下一步',done,total,unit,progressKind,receipts:q.receipts,
+    blocked:q.items.filter(d=>d.status==='blocked').length,hasReport:!!report,verdict,issue,
+    criterionCount:registered.length,gapCount:list(requirement?.intakeGaps).length,runCount:runs.length,dispatchCount:q.total,
+    subject:text(requirement?.scope?.subject)||text(latest[0]?.subject),environment:text(requirement?.scope?.environment)||text(latest[0]?.environment),
+    kind:id.startsWith('chat-prd-')?'聊天提测':service?'提测服务':requirement?'需求验收':runs.length?'用例执行':'本地记录',
+    channels:[...channels],needs:requirementsFor(requirement,q.items),service};
+}
+export function readServiceQueue(file) {
+  if(!existsSync(file))return [];
+  const db=new DatabaseSync(file,{readOnly:true,allowExtension:false});
+  try {
+    db.exec('PRAGMA busy_timeout = 300; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;');
+    const tasks=db.prepare('SELECT task_id,status,updated_at FROM qa_tasks ORDER BY updated_at DESC').all();
+    const jobs=db.prepare("SELECT id,task_id,status,type,attempt,expires_at,due_at FROM qa_jobs WHERE status IN ('running','queued','retry') ORDER BY (status='running') DESC,id").all();
+    const map=groupBy(jobs,'task_id');
+    return tasks.filter(t=>isId(t.task_id)).map(t=>{
+      const pending=map.get(t.task_id)||[],job=pending[0];
+      let status=({running:'running',recovering:'starting',queued:'queued',retry:'queued',waiting:'waiting',completed:'finished',
+        failed:'error',needs_reconciliation:'blocked'})[job?.status||t.status]||'review';
+      if(status==='running' && job?.expires_at && job.expires_at<Date.now())status='stale';
+      return {id:t.task_id,at:t.updated_at,status,step:text(job?.type) || ({finished:'服务事件已处理',error:'服务处理失败',waiting:'等待外部条件',blocked:'需要人工对账'})[status]||'待核对服务记录',
+        attempt:job?.attempt,queued:pending.length,dueAt:job?.due_at};
+    });
+  } finally {db.close();}
+}
+export class ProjectReader {
+  constructor(config) {
+    this.config=config;this.root=config.workspace;this.output=join(this.root,'outputs');
+    this.cache=new Map();this.finalRuns=new Map();this.tasks=new Map();this.issues=[];
+  }
+  async file(path,json=true,max=4*1024*1024) {
+    const info=await lstat(path).catch(e=>{if(e.code!=='ENOENT')throw e;});
+    if(!info)return null;
+    if(!info.isFile()||info.size>max)throw new Error('文件格式或大小异常。');
+    const prev=this.cache.get(path);
+    if(prev && prev.at===info.mtimeMs&&prev.size===info.size)return prev;
+    if(!inside(this.root,await realpath(path)))throw new Error('跳过项目外的链接。');
+    const data=(await readFile(path,'utf8')).replace(/^\uFEFF/,'');
+    const row={at:info.mtimeMs,size:info.size,value:json?JSON.parse(data):data};
+    this.cache.set(path,row);
+    return row;
+  }
+  async dispatch(dir,id,attempt) {
+    const base=join(dir,'dispatches',id,'attempt-'+attempt);
+    const state=(await this.file(join(base,'state.json')))?.value;
+    if(!state)return null;
+    if(state.taskId!==dir.split(/[\\/]/).at(-1)||state.dispatchId!==id||state.attempt!==attempt)throw new Error('派单标识不匹配。');
+    const packet=(await this.file(join(base,'context-packet.json')))?.value;
+    const result=state.result;
+    const finished=state.state==='completed';
+    const receipt=finished?(await this.file(join(base,'result-envelope.json')))?.value:null;
+    const sealed=!state.taskId.startsWith('chat-prd-')||!!(receipt&&packet&&state.packetDigest===hash(JSON.stringify(packet))&&
+      result?.summary===receipt.summary&&result?.receiptDigest===hash(JSON.stringify([state.packetDigest,state.chatId,state.startedAt,receipt])));
+    const hasReceipt=!!(sealed&&finished&&!result?.canceled&&!result?.stopped &&receipt?.taskId===state.taskId&&receipt.dispatchId===id&&receipt.attempt===attempt && receipt.status===result?.status);
+    let status=({running:'running',queued:'queued',waiting_resource:'waiting'})[state.state] || (result?.canceled||result?.stopped?'blocked':hasReceipt?statusOf(result?.status):'review');
+    const at=time(state.updatedAt)||time(state.startedAt)||time(state.createdAt);
+    if(status==='running' && at && Date.now()-at>2*3600e3)status='stale';
+    const labels={queued:'待领取',running:'执行聊天已领取',waiting:'等待设备或会话',stale:'两小时未上报进度',review:'待核验回执'};
+    const desc=finished?result?.summary:state.progress?.step||state.activeRun?.caseId;
+    return {id,attempt,state:state.state,status,at,step:scrub(text(desc)||labels[status]||'等待更新',this.config),
+      note:scrub(text(state.progress?.note),this.config),channel:text(packet?.scope?.channel),role:text(packet?.worker?.role),
+      started:time(state.startedAt),pid:state.activeRun?.pid,hasReceipt,chatId:/^[\da-f-]{36}$/i.test(state.chatId)?state.chatId:'',
+      checks:list(packet?.checks).map(c=>c.criterionId).filter(isId),
+      resources:list(state.requiredResources).map(x=>text(x).split(/[:/@]/)[0]).slice(0,8),
+      reportedDone:list(state.progress?.completedCriterionIds).length,reportedPending:list(state.progress?.pendingCriterionIds).length};
+  }
+  async runs(force) {
+    const dir=join(this.output,'runs');
+    const ids=await folders(dir);
+    const rows=await io(ids,async id=>{
+      const cached=this.finalRuns.get(id);
+      if(!force&&cached&&Date.now()-cached.checked<60000)return cached.value;
+      try {
+        const f=await this.file(join(dir,id,'result.json'));
+        const r=f?.value;
+        if(!isId(r?.taskId)||r.runId && r.runId!==id)return null;
+        const status=statusOf(r.status),steps=list(r.steps);
+        const value={id,taskId:r.taskId,caseId:text(r.caseId)||id,status,at:time(r.finishedAt)||f.at,
+          channel:text(r.scope?.channel)||text(r.platform),subject:text(r.scope?.subject),environment:text(r.scope?.environment),
+          step:scrub(text(steps.at(-1)?.action||r.message||r.caseId),this.config),steps:steps.length,executor:text(r.executor)};
+        if(r.finishedAt)this.finalRuns.set(id,{checked:Date.now(),value});
+        return value;
+      }catch {this.issues.push('一份用例记录暂不可读');return null;}
+    });
+    return rows.filter(Boolean).sort(byTime);
+  }
+  async read(force=false) {
+    this.issues=[];
+    const dir=join(this.output,'tasks');
+    const [ids,runs]=await Promise.all([folders(dir),this.runs(force)]);
+    let service=[];
+    try {service=readServiceQueue(this.config.enabled.includes('service')&&this.config.values.QA_SERVICE_DB || join(this.output,'qa-service','queue.sqlite'));}
+    catch{this.issues.push('服务队列暂不可读，其他记录仍可查看。');}
+    const byTask=groupBy(runs,'taskId');
+    const records=new Map(),taskIds=new Set(ids);
+    const queued=new Map(service.map(s=>[s.id,s]));
+    const rows=await io([...new Set([...ids,...byTask.keys(),...queued.keys()])],async id=>{
+      const folder=join(dir,id);
+      const item={id,runs:byTask.get(id)||[],service:queued.get(id),at:0,dispatches:[]};
+      if(taskIds.has(id)){
+        try{
+          const [requirement,report,ds,info]=await Promise.all([this.file(join(folder,'requirement.json')),this.file(join(folder,'report.md'),false),
+            folders(join(folder,'dispatches')),stat(folder)]);
+          if(requirement?.value?.taskId&&requirement.value.taskId!==id)throw new Error('标识不匹配。');
+          item.requirement=requirement?.value;
+          item.report=report?.value;
+          if(/^chat-prd-[a-f0-9]{64}$/.test(id)){
+            const saved=await this.file(join(folder,'pico-run.json'),true,256*1024).catch(()=>null);
+            if(saved?.value?.version===1&&saved.value.taskId===id&&['blocked','error','stopped'].includes(saved.value.state)&&
+              saved.at>=Math.max(requirement?.at||0,report?.at||0))item.background={state:saved.value.state,at:saved.at};
+          }
+          item.at=Math.max(requirement?.at||0,report?.at||0,info.mtimeMs);
+          item.dispatches=(await io(ds,async d=>{
+            const attempts=(await folders(join(folder,'dispatches',d))).map(s=>Number(/^attempt-(\d+)$/.exec(s)?.[1])).filter(n=>n>0);
+            return io(attempts,n=>this.dispatch(folder,d,n).catch(()=>{item.issue='部分派单记录暂不可读';return null;}));
+          },4)).flat().filter(Boolean).sort(byTime);
+        } catch {item.issue='任务记录正在写入或格式异常，请稍后刷新。';}
+      }
+      const view=taskView(item);
+      if(item.background&&['idle','partial','review'].includes(view.status)&&
+        !(item.dispatches.some(d=>d.at>item.background.at)||item.runs.some(r=>r.at>item.background.at))){
+        view.status=item.background.state;
+        view.step=({blocked:'有待处理项，可从原任务继续',error:'上次运行中断',stopped:'已停止，可继续运行'})[view.status];
+      }
+      view.title=scrub(view.title,this.config);
+      records.set(id,{...item,view});
+      return view;
+    });
+    this.tasks=records;
+    return {tasks:rows.sort(prioritize),issues:[...new Set(this.issues)],runs:runs.map(r=>({at:r.at,status:r.status})),service};
+  }
+  detail(id) {
+    const v=this.tasks.get(id);
+    if(!v)throw new Error('未找到任务，请刷新列表。');
+    const {items}=summarizeDispatches(v.dispatches);
+    return {task:v.view,dispatches:items,history:v.dispatches.filter(d=>!items.includes(d)),runs:v.runs,
+      criteria:list(v.requirement?.criteria).map(c=>({id:text(c.id),text:scrub(text(c.text),this.config),channel:text(c.channel),verification:text(c.verification)})),
+      gaps:list(v.requirement?.intakeGaps).map(g=>scrub(text(g?.sourceRange?.original),this.config).slice(0,1200)),
+      report:scrub(v.report||'',this.config).slice(0,700000)};
+  }
+  async catalog() {
+    const entries=await readdir(join(this.root,'cases'));
+    const rows=await io(entries.filter(f=>f.endsWith('.json')),async f=>{
+      try {
+        const c=(await this.file(join(this.root,'cases',f)))?.value;
+        if(!c||!isId(c.id)||c.id+'.json'!==f)return null;
+        return {id:c.id,name:text(c.name),version:c.version,channels:list(c.channels).length?c.channels:['app'],executor:c.executor,
+          platforms:Object.keys(c.platformExecutors||{}),subject:text(c.scope?.subject),environment:text(c.scope?.environment),
+          scope:c.scope,areas:list(c.areas),knowledge:c.knowledge,preconditions:list(c.preconditions),gaps:list(c.coverageGaps),
+          steps:list(c.steps).map(s=>typeof s==='string'?{action:s}:{action:s.action,target:s.target,expectation:s.expectation||s.expected})};
+      } catch {return null;}
+    });
+    return rows.filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
+  }
+}

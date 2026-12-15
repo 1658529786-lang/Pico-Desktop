@@ -1,0 +1,248 @@
+import {spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {join,basename} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {executionEnv,runtimePaths,scrub,validateProject} from './config.mjs';
+import {listening} from './system.mjs';
+import {isId,iosPort} from '../shared/schema.mjs';
+import {runPrd} from './qa-run.mjs';
+const guard=fileURLToPath(new URL('./stop-service.cjs',import.meta.url));
+const finalStates=new Set(['finished','failed','blocked','stopped','error']);
+const json=s=>{try{return JSON.parse(s);}catch{return null;}};
+const safeTools=/^(?:get_|list_|read_|search_|preview_|plan_|draft_|check_knowledge|check_requirement_readiness|worker_dispatch_status|lookup_|resolve_web_target)/;
+export const services={
+  service:{label:'提测服务',entry:'qa-service.mjs',port:18765},
+  mcp:{label:'回归 MCP',entry:'regression-mcp.mjs',port:18766},
+  appium:{label:'Appium MCP',entry:'work/start-appium-http.mjs',port:4331},
+  ios:{label:'iOS Web Inspector',port:9231}
+};
+export function commandFor(input,config) {
+  const id=input.taskId;
+  const requireId=()=>{if(!isId(id))throw new Error('请选择有效任务。');};
+  const command=(label,args,extra={})=>({label,entry:'agent.mjs',args,...extra});
+  switch(input.type) {
+    case 'intake': {
+      const body=input.body;
+      if(!body||(typeof body.text!=='string'&&!body.path)||JSON.stringify(body).length>2000000) throw new Error('请填写 PRD 或选择一个文件。');
+      return command('登记提测',['chat-prd','--json','-'],{stdin:JSON.stringify(body),critical:true});
+    }
+    case 'resume':requireId();return command('核对提测计划',['chat-prd','--resume',id]);
+    case 'knowledge':requireId();return command('核对知识回执',['check-knowledge',id]);
+    case 'report':requireId();return command('生成累计报告',['report',id,'--write'],{critical:true});
+    case 'candidates':requireId();return command('查找候选用例',['get-requirement-candidates',id]);
+    case 'queue':requireId();return command('查看当前派单',['worker-dispatch','status',id]);
+    case 'search': {
+      if(!input.query?.trim()||input.query.length>500)throw new Error('请填写简短的检索词。');
+      return command('检索业务知识',['search-knowledge',input.query.trim()]);
+    }
+    case 'plan':
+    case 'run': {
+      if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.caseId)|| !['ios','android',''].includes(input.platform||''))throw new Error('请选择有效的用例与终端。');
+      const target=[input.caseId,...(input.platform?['--platform',input.platform]:[])];
+      if(input.type==='plan')return command('预览关联用例',['plan',...target]);
+      requireId();
+      if(!/^hud-[\da-f-]{8,}$/i.test(id))throw new Error('个人运行请使用系统生成的独立编号。');
+      return command('运行用例与关联项',['run-plan',id,...target],{critical:true});
+    }
+    case 'service':case 'appium':case 'mcp':case 'ios': {
+      const def=services[input.type],port=input.type==='service'?config.port:input.type==='ios'?iosPort(config):def.port;
+      const args=input.type==='service'?['serve',String(port)]:input.type==='ios'?['-m','pymobiledevice3','webinspector','cdp','--host','127.0.0.1','--port',String(port)]:[];
+      return {label:def.label,entry:def.entry,args,port,daemon:true};
+    }
+    case 'checkAndroid': {
+      if(!input.serial || !/^[A-Za-z0-9._:\[\]-]{1,128}$/.test(input.serial))throw new Error('请先连接并授权 Android 手机。');
+      return {label:'验证 Android 原生连接',entry:'work/check-android-connection.mjs',args:[input.serial],critical:true};
+    }
+    case 'checkIos': {
+      if(!/^(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})$/i.test(input.serial??'')||!/^\d+(?:\.\d+){0,3}$/.test(input.version??''))throw new Error('请先连接并信任 iPhone。');
+      return {label:'验证 iPhone 原生连接',entry:'work/check-ios-connection.mjs',args:[input.serial,input.version],critical:true};
+    }
+    default:throw new Error('没有此运行入口。');
+  }
+}
+function stringify(value) {
+  return typeof value==='string'?value:JSON.stringify(value,null,2);
+}
+function formatResult(job,value,out,err,exit) {
+  if(job.type==='ios'&&exit!==0&&/Device is not connected|NoDeviceConnected|No device found/i.test(out+'\n'+err)){
+    job.state='blocked';
+    return '没有可连接的 iPhone。请用数据线连接、解锁并信任此电脑，开启 Web 检查器后重试。若指定了默认设备，请核对 UDID。';
+  }
+  if(job.type==='intake' && value) {
+    if(!value.registered) {
+      const names=ks=>(ks||[]).map(k=>({subject:'主体',environment:'环境'})[k]||k).join('、');
+      job.state='blocked';
+      return [value.missing?.length?'请补充'+names(value.missing):'',value.conflicts?.length?names(value.conflicts)+'与正文冲突，请拆分后重新登记。':'',value.next].filter(Boolean).join('\n');
+    }
+    job.taskId=value.taskId;
+    return (value.created?'已登记新任务':'已接续相同内容的原任务')+' · '+value.criteria?.length+' 条验收项\n'+value.title+'\n'+value.taskId;
+  }
+  if(job.type==='resume'&&value)return stringify({title:value.title,scope:value.scope,overallStatus:value.overallStatus,
+    testingComplete:value.testingComplete,knowledgeComplete:value.knowledgeComplete,workItems:value.workItems,criteria:value.criteria});
+  if(job.type==='plan'&&value)return stringify({status:value.status,cases:value.cases?.map(c=>({id:c.id,name:c.name,executor:c.executor})),
+    unmatched:value.unmatched,uncoveredAreas:value.uncoveredAreas});
+  if(job.type==='search'&&value)return stringify(value);
+  if(job.type==='report'&&exit===0)return '累计报告已更新。请从任务详情打开最新报告。';
+  return value?stringify(value):[out.trim(),err.trim()].filter(Boolean).join('\n') || (exit===0?'执行已结束。':'执行器未返回详情。');
+}
+export class Jobs {
+  constructor({rt,config,change}) {
+    this.rt=rt;this.config=config;this.change=change;
+    this.items=new Map();this.children=new Map();this.outputs=new Map();this.busy=new Set();this.tools=[];
+    this.runs=new Map();
+  }
+  get active(){return [...this.items.values()].filter(x=>!finalStates.has(x.state));}
+  list(){return [...this.items.values()].reverse().slice(0,100);}
+  async begin(opts) {
+    const job={id:randomUUID(),started:Date.now(),state:'starting',...opts};
+    this.items.set(job.id,job);
+    if(this.items.size>150)for(const [id,j] of this.items) {
+      if(finalStates.has(j.state)){this.items.delete(id);this.outputs.delete(id);break;}
+    }
+    this.change();
+    return job;
+  }
+  complete(job,state,output) {
+    job.state=state;
+    job.finished=Date.now();
+    const clean=scrub(output||'',this.config);
+    this.outputs.set(job.id,clean.slice(0,600000)+(clean.length>600000?'\n长输出已截断，请查看项目中的完整文件。':''));
+    this.children.delete(job.id);
+    this.change(job);
+  }
+  async prd(input) {
+    const prior=input.id&&this.active.find(j=>j.type==='codexTest'&&j.taskId===input.id);
+    if(prior)return prior.id;
+    if(this.active.some(j=>j.critical))throw Error('已有提测或本地操作正在运行，可从任务中心查看进度。');
+    const controller=new AbortController();
+    const job=await this.begin({type:input.registerOnly?'intake':'codexTest',label:input.registerOnly?'登记提测':'Codex 自动提测',
+      state:'running',critical:true,taskId:input.id,phase:'prepare',step:'准备提测',started:Date.now()});
+    this.runs.set(job.id,controller);
+    const progress=patch=>{
+      if(controller.signal.aborted)return;
+      if(patch.note)patch.note=scrub(patch.note,this.config).slice(0,210);
+      if(patch.phase)job.lastStage=({prepare:0,analyze:0,register:1,devices:1,sync:2,test:2,review:3})[patch.phase]??job.lastStage;
+      Object.assign(job,patch);this.change();
+    };
+    const complete=({state,output,...result})=>{
+      this.runs.delete(job.id);Object.assign(job,result,{pid:null,stopping:false,note:'',phase:'done'});
+      this.complete(job,state,output);
+    };
+    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress}).then(complete,e=>
+      complete({state:'error',step:'提测中断',output:e.message,reason:'retry'}));
+    return job.id;
+  }
+  async start(input) {
+    const c=this.config;
+    if(input.type==='run')input={...input,taskId:'hud-'+randomUUID()};
+    const spec=commandFor(input,c);
+    if(spec.critical&&this.active.some(j=>j.critical))throw new Error('已有本地执行操作，结束后再试。');
+    if(spec.daemon&&this.active.some(j=>j.type===input.type||j.port===spec.port))throw new Error('该服务或端口已由工作台占用。');
+    const current = this.active.find(j=>j.type===input.type&&j.taskId===input.taskId&&input.taskId);
+    if(current)return current.id;
+    const job=await this.begin({type:input.type,label:spec.label,taskId:input.taskId,critical:!!spec.critical,port:spec.port,daemon:!!spec.daemon,device:input.device,platform:input.type==='run'?input.platform:undefined});
+    const execute=async()=>{
+      const cwd=await validateProject(c.workspace);
+      if(spec.port && await listening(spec.port))throw new Error('端口 '+spec.port+' 已被其他进程占用，未启动重复实例。');
+      if(job.stopping)throw new Error('已取消本次启动。');
+      const env=executionEnv(this.rt,c,process.env,input.type);
+      if(input.type==='mcp')env.REGRESSION_MCP_HTTP_PORT=String(spec.port);
+      const node=runtimePaths(this.rt).node;
+      const args=spec.entry?[...(input.type==='service'?['--require',guard]:[]),join(cwd,spec.entry),...spec.args]:spec.args;
+      const probe=input.type==='checkAndroid'||input.type==='checkIos';
+      const child=spawn(spec.entry?node:env.HOSPITAL_IOS_INSPECTOR_PYTHON,args,
+        {cwd,env,windowsHide:true,stdio:input.type==='service'||probe?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe']});
+      if(probe)child.on('message',message=>{
+        if(['helpers','settings','server','runner','session','window','release'].includes(message?.phase)){
+          job.phase=message.phase;this.change();
+        }
+      });
+      this.children.set(job.id,child);
+      let out='',err='',failure,watch,stopped=false;
+      const clean=()=>{clearInterval(watch);stopped=true;};
+      child.once('spawn',()=>{
+        job.pid=child.pid;
+        if(!spec.daemon)job.state='running';
+        else {
+          const check=async()=>{
+            if(stopped)return;
+            if(await listening(spec.port)&&!stopped&&!job.stopping){
+              job.state='running';clearInterval(watch);this.change();
+            } else if(Date.now()-job.started>40000&&!stopped) {
+              job.note='尚未监听端口，请检查服务日志';this.change();
+            }
+          };
+          watch=setInterval(check,1000);
+        }
+        this.change();
+      });
+      child.stdout.setEncoding('utf8').on('data',d=>{if(out.length<12e6)out+=d;});
+      child.stderr.setEncoding('utf8').on('data',d=>{
+        err=(err+d).slice(-16000);
+        if(spec.daemon)this.outputs.set(job.id,scrub(err,c));
+      });
+      child.stdin.on('error',()=>{});
+      child.stdin.end(spec.stdin);
+      child.on('error',e=>{failure=e;});
+      child.once('close',code=>{
+        clean();
+        if(job.stopping)return this.complete(job,'stopped','已停止由 Pico 启动的服务。');
+        if(failure)return this.complete(job,'error','启动失败，请检查执行器和路径。');
+        const value=json(out);
+        job.exit=code;
+        job.state=code===0?'finished':code===3||value?.status==='BLOCKED'?'blocked':code===1?'failed':'error';
+        const output=formatResult(job,value,out,err,code);
+        this.complete(job,job.state,output);
+      });
+    };
+    execute().catch(e=>this.complete(job,job.stopping?'stopped':'error',e.message));
+    return job.id;
+  }
+  async external(type,label,work) {
+    const job=await this.begin({type,label,state:'running'});
+    Promise.resolve().then(()=>work(info=>{Object.assign(job,info);this.change();})).then(res=>{
+      const {output,state='finished',...more}=res;
+      Object.assign(job,more);
+      this.complete(job,state,output);
+    },e=>this.complete(job,'error',e.message));
+    return job.id;
+  }
+  stop(id) {
+    const job=this.items.get(id),child=this.children.get(id);
+    const control=this.runs.get(id);
+    if(control&&job?.type==='codexTest'&&!finalStates.has(job.state)){
+      job.stopping=true;job.note='正在停止本次 Codex 调用';this.change();control.abort();return;
+    }
+    if(!job?.daemon||finalStates.has(job.state))throw new Error('只能停止由本应用启动的常驻服务。');
+    job.stopping=true;job.note='正在停止，等待当前工作结束';this.change();
+    if(child?.connected&&job.type==='service')child.send('stop',()=>{});
+    else if(child&&child.exitCode===null)child.kill();
+  }
+  async mcp(fn) {
+    const p=runtimePaths(this.rt);
+    const sdk=n=>import(pathToFileURL(join(p.modules,'@modelcontextprotocol/sdk/dist/esm/client',n+'.js')).href);
+    const [{Client},{StdioClientTransport}]=await Promise.all([sdk('index'),sdk('stdio')]);
+    const client=new Client({name:'pico-qa-desktop',version:'1.0.0'});
+    const cwd=await validateProject(this.config.workspace);
+    const transport=new StdioClientTransport({command:p.node,args:[join(cwd,'regression-mcp.mjs')],stderr:'ignore',
+      cwd,env:executionEnv(this.rt,this.config)});
+    try{await client.connect(transport,{timeout:30000});return await fn(client,transport);}finally{await client.close().catch(()=>{});}
+  }
+  async catalog() {
+    this.tools=await this.mcp(async client=>(await client.listTools()).tools.map(t=>({name:t.name,description:t.description,schema:t.inputSchema,
+      query:safeTools.test(t.name)})));
+    return this.tools;
+  }
+  async invoke(name,args) {
+    if(!this.tools.some(t=>t.name===name)||!args||Object.getPrototypeOf(args)!==Object.prototype||JSON.stringify(args).length>2e6)throw new Error('请先加载项目工具并填写有效的 JSON 对象。');
+    if(/^(?:claim|run|finish|progress|stop)_.*dispatch|^worker_dispatch_(?:claim|run|progress|stop|finish)/.test(name))throw new Error('请在已分配的独立执行聊天中操作，以便保留接单身份。');
+    if(/^chat-prd-/.test(args.taskId||'')&&/^(?:run_requirement|run_pending_requirement|enqueue_|submit_requirement|resume_)/.test(name))throw new Error('聊天提测须沿原任务串行派单。');
+    return this.external('tool',name,async progress=>this.mcp(async (client,t)=>{
+      progress({pid:t.pid});
+      const reply=await client.callTool({name,arguments:args},undefined,{timeout:600000});
+      const text=reply.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
+      const data=json(text);
+      return {state:reply.isError?'error':data?.status==='BLOCKED'?'blocked':data?.status==='FAIL'?'failed':'finished',output:data?stringify(data):text};
+    }));
+  }
+}
