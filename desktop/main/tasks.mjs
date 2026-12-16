@@ -6,6 +6,8 @@ import {inside,scrub,hash} from './config.mjs';
 import {isId} from '../shared/schema.mjs';
 import {savedSelection,deviceFile,mergeSelection} from './device-review.mjs';
 import {requirementsFor} from './readiness.mjs';
+import {personalTask,continuation,checkCase} from './case-resume.mjs';
+import {scenarioBook,parseBook,businessScene,personalTarget} from './business-cases.mjs';
 
 const time=value=>typeof value==='number'?value:Date.parse(value)||0;
 const text=v=>typeof v==='string'?v.replace(/\s+/gu,' ').trim().slice(0,500):'';
@@ -43,10 +45,12 @@ export function summarizeDispatches(rows) {
 }
 // The public projection deliberately omits raw PRD text, claim tokens, session credentials,
 // API payloads and full device addresses. It never calls a write-producing report command.
-export function taskView({id,requirement,report,dispatches=[],runs=[],service,at,issue}) {
+export function taskView({id,requirement,report,reportAt,hasDispatches,dispatches=[],runs=[],service,at,issue}) {
   const q=summarizeDispatches(dispatches);
   const latest=[...groupBy([...runs].sort(byTime),'caseId').values()].map(r=>r[0]);
-  const verdict=/^- (?:业务验收：|当前测试结论 )([A-Z_]+)/m.exec(report)?.[1];
+  const personal=personalTask(id)&&runs.length>0&&!requirement&&!service&&!hasDispatches&&!dispatches.length&&!issue;
+  const reportOutdated=!!(personal&&report&&reportAt&&latest[0]?.at>reportAt);
+  const verdict=reportOutdated?undefined:/^- (?:业务验收：|当前测试结论 )([A-Z_]+)/m.exec(report)?.[1];
   const channels=new Set([...list(requirement?.criteria).map(c=>c.channel),...q.items.map(d=>d.channel),...latest.map(r=>r.channel)].filter(Boolean));
   const registered=list(requirement?.criteria);
   const planned=new Set([...list(requirement?.plan?.cases),...registered.flatMap(c=>list(c?.plan?.cases))].map(c=>c.id).filter(Boolean));
@@ -84,7 +88,11 @@ export function taskView({id,requirement,report,dispatches=[],runs=[],service,at
   }
   if(!step && verdict)step='已生成本地报告';
   if(issue&&!active && status!=='failed')status='stale';
+  const resumable=personal&&!live(status)?latest.filter(r=>r.continuation):[];
   return {id,title:text(requirement?.title)||text(/^- 需求 (.+)$/m.exec(report)?.[1])||id,
+    ...(personal&&{personal:true,caseBlocks:latest.filter(r=>['blocked','error'].includes(r.status)).length}),
+    ...(resumable.length&&{resumeCases:resumable.map(r=>({runId:r.id,caseId:r.caseId,mode:r.continuation.mode}))}),
+    ...(reportOutdated&&{reportOutdated}),
     at:Math.max(at||0,service?.at||0,...q.items.map(d=>d.at),runs[0]?.at||0), created:time(requirement?.createdAt),
     status,step:step||'等待下一步',done,total,unit,progressKind,receipts:q.receipts,
     blocked:q.items.filter(d=>d.status==='blocked').length,hasReport:!!report,verdict,issue,
@@ -190,8 +198,13 @@ export class ProjectReader {
         if(!isId(r?.taskId)||r.runId && r.runId!==id)return null;
         const status=statusOf(r.status),steps=list(r.steps);
         const value={id,taskId:r.taskId,caseId:text(r.caseId)||id,status,at:time(r.finishedAt)||f.at,
-          channel:text(r.scope?.channel)||text(r.platform),subject:text(r.scope?.subject),environment:text(r.scope?.environment),
+          channel:text(r.scope?.channel)||text(r.platform)||text(list(r.channels)[0]),subject:text(r.scope?.subject),environment:text(r.scope?.environment),
           step:scrub(text(steps.at(-1)?.action||r.message||r.caseId),this.config),steps:steps.length,executor:text(r.executor)};
+        const target=continuation(r,id);
+        if(target){
+          value.continuation=target;
+          value.step=scrub(text(r.message)||value.step,this.config);
+        }
         if(r.finishedAt)this.finalRuns.set(id,{checked:Date.now(),value});
         return value;
       }catch {this.issues.push('一份用例记录暂不可读');return null;}
@@ -206,6 +219,17 @@ export class ProjectReader {
     try {service=readServiceQueue(this.config.enabled.includes('service')&&this.config.values.QA_SERVICE_DB || join(this.output,'qa-service','queue.sqlite'));}
     catch{this.issues.push('服务队列暂不可读，其他记录仍可查看。');}
     const byTask=groupBy(runs,'taskId');
+    const book=runs.some(r=>personalTask(r.taskId))?await this.caseBook().catch(()=>{
+      this.issues.push('业务场景清单暂不可读，已保留历史任务。');
+      return {};
+    }):undefined;
+    const entries=new Map();
+    const entry=caseId=>{
+      if(!isId(caseId))return;
+      if(!entries.has(caseId))entries.set(caseId,this.file(join(this.root,'cases',caseId+'.json'))
+        .then(f=>f?.value?.id===caseId?f.value:null).catch(()=>null));
+      return entries.get(caseId);
+    };
     const records=new Map(),taskIds=new Set(ids);
     const queued=new Map(service.map(s=>[s.id,s]));
     const rows=await io([...new Set([...ids,...byTask.keys(),...queued.keys()])],async id=>{
@@ -218,6 +242,8 @@ export class ProjectReader {
           if(requirement?.value?.taskId&&requirement.value.taskId!==id)throw new Error('标识不匹配。');
           item.requirement=requirement?.value;
           item.report=report?.value;
+          item.reportAt=report?.at;
+          item.hasDispatches=!!ds.length;
           if(item.requirement){
             item.requirement=await this.effectiveIntake(folder,id,requirement).catch(()=>{
               item.issue='验收项澄清记录暂不可读，已保留原文';
@@ -246,6 +272,28 @@ export class ProjectReader {
         } catch {item.issue='任务记录正在写入或格式异常，请稍后刷新。';}
       }
       const view=taskView(item);
+      if(view.personal){
+        const first=item.runs.findLast(r=>r.continuation)||item.runs.at(-1);
+        const original=await entry(first.caseId);
+        const title=businessScene(original,book,this.config)?.name||text(original?.name)||first.caseId;
+        view.title=title+(view.total>1?' 等 '+view.total+' 条用例':'');
+        if(view.resumeCases){
+          const options=[];
+          const runsById=new Map(item.runs.map(r=>[r.id,r]));
+          for(const option of view.resumeCases){
+            const row=await entry(option.caseId);
+            try{
+              checkCase(runsById.get(option.runId).continuation,row);
+              const scene=businessScene(row,book,this.config);
+              if(!scene)throw Error('这条历史用例已不再单独运行，原结果已保留。');
+              options.push({...option,name:scene.name});
+            }catch(e){view.resumeIssue=e.message;}
+          }
+          view.resumeCases=options;
+          const focus=options.find(o=>o.mode!=='retry')||options[0];
+          if(focus)view.step=runsById.get(focus.runId).step;
+        }
+      }
       if(item.knowledgeRevision)view.knowledgeRevision=item.knowledgeRevision;
       if(item.requirement?.picoStarter===1)view.starter=true;
       if(item.selection?.adjusted){
@@ -272,23 +320,33 @@ export class ProjectReader {
     const v=this.tasks.get(id);
     if(!v)throw new Error('未找到任务，请刷新列表。');
     const {items}=summarizeDispatches(v.dispatches);
-    return {task:v.view,dispatches:items,history:v.dispatches.filter(d=>!items.includes(d)),runs:v.runs,
+    return {task:v.view,dispatches:items,history:v.dispatches.filter(d=>!items.includes(d)),runs:v.runs.map(({continuation,...r})=>r),
       criteria:list(v.requirement?.criteria).map(c=>({id:text(c.id),text:scrub(text(c.text),this.config),channel:text(c.channel),verification:text(c.verification)})),
       gaps:list(v.requirement?.intakeGaps).map(g=>scrub(text(g?.sourceRange?.original),this.config).slice(0,1200)),
       report:scrub(v.report||'',this.config).slice(0,700000)};
   }
+  async caseBook(){
+    const file=await this.file(join(this.root,'config',scenarioBook),true,2_000_000);
+    return file?parseBook(file.value):undefined;
+  }
+  async personalCase({caseId,stamp,platform}){
+    if(!isId(caseId))throw Error('请从用例库选择业务场景。');
+    const [book,file]=await Promise.all([this.caseBook(),this.file(join(this.root,'cases',caseId+'.json'))]);
+    const c=file?.value;
+    const scene=c?.id===caseId&&businessScene(c,book,this.config);
+    return {scene,target:personalTarget(c,scene,{stamp,platform})};
+  }
   async catalog() {
+    const book=await this.caseBook();
+    const order=book&&new Map(Object.keys(book).map((id,i)=>[id,i]));
     const entries=await readdir(join(this.root,'cases'));
     const rows=await io(entries.filter(f=>f.endsWith('.json')),async f=>{
       try {
         const c=(await this.file(join(this.root,'cases',f)))?.value;
         if(!c||!isId(c.id)||c.id+'.json'!==f)return null;
-        return {id:c.id,name:text(c.name),version:c.version,channels:list(c.channels).length?c.channels:['app'],executor:c.executor,
-          platforms:Object.keys(c.platformExecutors||{}),subject:text(c.scope?.subject),environment:text(c.scope?.environment),
-          scope:c.scope,areas:list(c.areas),knowledge:c.knowledge,preconditions:list(c.preconditions),gaps:list(c.coverageGaps),
-          steps:list(c.steps).map(s=>typeof s==='string'?{action:s}:{action:s.action,target:s.target,expectation:s.expectation||s.expected})};
+        return businessScene(c,book,this.config);
       } catch {return null;}
     });
-    return rows.filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
+    return rows.filter(Boolean).sort((a,b)=>order?order.get(a.id)-order.get(b.id):a.name.localeCompare(b.name,'zh-CN'));
   }
 }

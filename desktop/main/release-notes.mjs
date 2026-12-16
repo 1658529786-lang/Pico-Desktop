@@ -1,6 +1,15 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.0.8',[
+    '用例库按用户端和运营后台分类，支持按业务模块、渠道、主体与环境筛选，能直接搜索操作和预期结果。',
+    '详情展示核对目标、开始前的准备和每一步的页面表现。预览和个人运行只处理选中的一条用例。',
+    '内部检查保留给正式提测和回归。'
+  ]],
+  ['1.0.7',[
+    '用例库单条运行需要手动登录时，可在执行结果或「任务中心 → 需处理」中点「继续任务」。',
+    '重启 Pico 后仍可继续原任务。只重新核验选中的用例，保留历史结果，已完成的关联用例不会重复运行。'
+  ]],
   ['1.0.6',[]],
   ['1.0.5',[
     '提交 PRD 并确认设备后，Pico 会自动把任务发给 Codex，无需复制指令。',

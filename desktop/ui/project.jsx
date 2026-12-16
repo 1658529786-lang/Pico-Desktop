@@ -1,10 +1,9 @@
 import {Devices} from './devices.jsx';
-import React,{useState,useEffect,useMemo} from 'react';
-import {Activity,AppWindow,ArrowRight,ArrowUpRight,BookMarked,BookOpen,Boxes,Braces,Cable,Check,ChevronRight,CircleAlert,CircleCheck,Code2,Command,Cpu,Database,FileJson2,FolderOpen,Globe,Layers,ListChecks,MemoryStick,MonitorSmartphone,Play,Plug,Plus,Radio,RefreshCw,Search,Server,Settings2,ShieldCheck,Smartphone,Square,SquareTerminal,Terminal,Usb,Wifi,Workflow,Wrench} from 'lucide-react';
+import React,{useState,useEffect,useMemo,useRef} from 'react';
+import {Activity,AppWindow,ArrowRight,ArrowUpRight,BookMarked,BookOpen,Boxes,Braces,Cable,Check,ChevronRight,CircleAlert,CircleCheck,Command,Cpu,Database,FileJson2,FolderOpen,Globe,Layers,ListChecks,MemoryStick,MonitorSmartphone,Play,Plug,Plus,Radio,RefreshCw,Search,Server,Settings2,ShieldCheck,Smartphone,Square,SquareTerminal,Target,Terminal,Usb,Wifi,Workflow,Wrench} from 'lucide-react';
 import {api,cn,useApp,format,short,percent,fmtTime,ago,elapsed,active,channel,labelStatus,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,SearchBox,Select,Field,Bar,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn,envNames} from './core.jsx';
 
 const contains=(q,...args)=>args.join(' ').toLowerCase().includes(q.trim().toLowerCase());
-const printable=x=>typeof x==='string'?x:x==null?'':JSON.stringify(x);
 export function System({route}){
   const {state:s,go,act,notify,job,open}=useApp();
   const [tab,select]=useState(route.tab||'device'),[q,set]=useState(''),[kind,scope]=useState(''),[sort,order]=useState('cpu');
@@ -37,15 +36,36 @@ export function System({route}){
   </Page>;
 }
 
-const chIcons={app:Smartphone,web:AppWindow,miniapp:Boxes,h5:Globe,api:Braces,source:Code2};
+const chIcons={app:Smartphone,web:AppWindow,miniapp:Boxes,h5:Globe};
+const audiences={user:'用户端',operator:'运营后台'};
+const sceneScope=c=>[c.subject,envNames[c.environment]||c.environment].filter(Boolean).join(' · ')||'通用';
+const sceneSurface=c=>c.iosOnly?'iPhone':c.channels.map(v=>v==='web'?'Web':channel(v)).join(' · ');
+const unique=items=>[...new Set(items)];
+const matchScene=(row,query)=>{
+  const words=[row.id,row.name,row.module,row.subject,sceneScope(row),row.goal,row.before,
+    audiences[row.audience],sceneSurface(row),...row.channels.map(channel),...row.steps.flatMap(s=>[s.action,s.expectation])].join(' ').toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).every(term=>words.includes(term));
+};
 export function Cases(){
   const {state:s,open,act,go}=useApp(),[q,set]=useState(''),[ch,scope]=useState(''),[offset,page]=useState(0);
+  const [audience,select]=useState(''),[topic,group]=useState(''),[region,filterRegion]=useState('');
+  const tabs=useRef(null);
   const sync=s.projectStatus||{};
-  const req=useRequest(()=>api('catalog'),[s.config.workspace,sync.at]);
+  const req=useRequest(()=>api('catalog'),[s.config.workspace,sync.at,sync.catalogRevision]);
   const problem=sync.deferred||sync.error||sync.conflicts>0;
-  const list=req.data||[],all=[...new Set(list.flatMap(r=>r.channels))];
-  const rows=list.filter(r=>(!ch||r.channels.includes(ch))&&contains(q,r.id,r.name,r.subject,r.executor,...r.areas,...r.channels.map(channel)));
-  useEffect(()=>page(0),[ch,q]);
+  const list=req.data||[],current=audience||(!list.length||list.some(c=>c.audience==='user')?'user':'operator');
+  const other=current==='user'?'operator':'user';
+  const found=useMemo(()=>q.trim()?list.filter(c=>matchScene(c,q)):list,[req.data,q]);
+  const own=list.filter(c=>c.audience===current);
+  const modules=unique(own.map(r=>r.module)),regions=unique(own.map(sceneScope)),surfaces=unique(own.flatMap(r=>r.channels));
+  const rows=found.filter(r=>r.audience===current&&(!ch||r.channels.includes(ch))&&(!topic||r.module===topic)&&(!region||sceneScope(r)===region));
+  const limit=16,start=offset<rows.length?offset:0;
+  const reset=()=>{scope('');group('');filterRegion('');page(0);};
+  const change=key=>{select(key);reset();};
+  const paginate=pos=>{page(pos);tabs.current?.scrollIntoView({block:'start'});};
+  const filtered=!!(topic||ch||region||q);
+  useEffect(()=>page(0),[topic,region,ch,q]);
+  useEffect(()=>{reset();select('');set('');},[s.config.workspace]);
   return <Page title="用例库" extra={<><Btn icon={FolderOpen} onClick={()=>act('open',{kind:'cases'})}>用例目录</Btn><Btn icon={RefreshCw} busy={req.busy} onClick={req.reload}>刷新用例</Btn></>}>
     {s.config.mode==='bundled'&&<Card className="tight">
       <div className="row filter-row inside">
@@ -53,39 +73,76 @@ export function Cases(){
         <div className="grow"><strong>{sync.busy?'正在同步团队用例':sync.deferred?'使用本地版本 · 等待空闲':sync.error?'同步未完成，已保留本地文件':sync.conflicts?'有 '+sync.conflicts+' 个文件与团队版不同':sync.revision?'团队用例 · 修订 '+sync.revision:sync.enabled?'团队项目':'团队用例保存在私有 GitLab'}</strong>
           <div className="sub selectable" role="status">{sync.busy?'正在核对签名、Skill、规则与脚本':sync.deferred?'为保护已登记的派单，空闲后将自动重试。':sync.error||
             (sync.conflicts?'已保留本机修改。请在测试工作区查看文件列表。':sync.enabled?
-            (sync.verified?'已核验 '+sync.total+' 条用例 · 共 '+sync.files+' 个工程文件 · '+fmtTime(sync.at,true):'启动及新建提测时自动核对流程')
+            (sync.verified?'团队工程已核验 · '+(req.data?list.length+' 条可单独运行 · ':'')+fmtTime(sync.at,true):'启动及新建提测时自动核对流程')
             :list.length?'当前使用本地副本，连接后可获取团队更新。':'使用个人令牌同步团队项目。未连接时仍可新建提测。')}</div></div>
         {!!sync.conflicts&&<Btn small onClick={()=>go('settings',{tab:'workspace'})}>查看文件</Btn>}
         {sync.enabled?<Btn small icon={RefreshCw} busy={sync.busy} onClick={()=>act('project.sync')}>同步用例</Btn>:
           <Btn small primary icon={Plug} onClick={()=>go('settings',{tab:'gitlab'})}>连接 GitLab</Btn>}
       </div>
     </Card>}
-    <div className="row filter-row"><SearchBox value={q} onChange={set} placeholder="搜索名称、用例 ID、范围或执行器"/><div className="spacer"/>
-    <Select value={ch} aria-label="执行渠道" options={[['','全部渠道 · '+list.length],...all.map(x=>[x,channel(x)+' · '+list.filter(c=>c.channels.includes(x)).length])]} onChange={scope}/></div>
-    <Card className="tight">{req.error?<Note kind="coral">{req.error}</Note>:rows.length?<><div className="grid-table cases"><div className="table-heading"><span>用例名称</span><span>适用渠道</span><span>执行器</span><span>步骤</span><span/></div>
-    {rows.slice(offset,offset+24).map(c=>{
-      const Icon=chIcons[c.channels[0]]||Layers;
-      return <button key={c.id} className="table-row" onClick={()=>open('case',{item:c})}><div className="row"><div className={cn('avatar',({app:'blue',miniapp:'mint',web:'violet',h5:'blue',api:'amber'})[c.channels[0]]||'dim')}><Icon size={17}/></div>
-      <div className="grow"><strong title={c.name} className="ellipsis">{c.name}</strong><div className="ellipsis sub" title={c.id}>{c.id}</div></div></div>
-      <span title={c.channels.map(channel).join('、')} className="ellipsis">{c.channels.map(channel).join(' · ')}</span>
-      <span title={c.executor} className="ellipsis">{c.executor||'按平台选择'}</span><span>{c.steps.length||'—'}</span><ChevronRight size={15}/></button>;
-    })}</div><Pager total={rows.length} limit={24} offset={offset} change={page}/></>:<Empty icon={ListChecks} title={req.busy?'正在读取用例…':list.length?'未找到匹配的用例':'本地暂无用例'}/>}</Card>
+    <div className="row filter-row scene-tabs" ref={tabs}>
+      <Tabs aria="使用角色" value={current} onChange={change} options={Object.entries(audiences).map(([id,label])=>[id,label,found.filter(c=>c.audience===id).length])}/>
+      <span className="spacer"/><span className="sub" role="status">{req.busy?'正在读取…':filtered?'匹配 '+rows.length+' 条':'共 '+rows.length+' 条业务用例'}</span>
+    </div>
+    <Card className="tight">
+      <div className="row filter-row inside scene-filters">
+        <SearchBox value={q} onChange={set} placeholder="搜索业务场景、操作或预期结果"/>
+        <div className="spacer"/>
+        <Select value={topic} aria-label="业务模块" options={[['','全部模块'],...modules.map(x=>[x,x])]} onChange={group}/>
+        {surfaces.length>1&&<Select value={ch} aria-label="执行渠道" options={[['','全部渠道'],...surfaces.map(x=>[x,channel(x)])]} onChange={scope}/>}
+        {regions.length>1&&<Select value={region} aria-label="主体与环境" options={[['','主体与环境'],...regions.map(x=>[x,x])]} onChange={filterRegion}/>}
+        {filtered&&<Btn small ghost onClick={()=>{reset();set('');}}>重置</Btn>}
+      </div>
+      {req.error?<Note kind="coral">{req.error}</Note>:rows.length?<><div className="grid-table cases">
+        <div className="table-heading"><span>业务场景</span><span>模块</span><span>使用端</span><span>主体与环境</span><span/></div>
+        {rows.slice(start,start+limit).map(c=>{
+          const Icon=chIcons[c.channels[0]]||Layers;
+          return <button type="button" key={c.id} data-case-id={c.id} className="table-row" onClick={()=>open('case',{item:c})}>
+            <div className="row"><div className={cn('avatar',({app:'blue',miniapp:'mint',web:'violet',h5:'blue'})[c.channels[0]])}><Icon size={17}/></div>
+            <div className="grow"><strong title={c.name} className="ellipsis">{c.name}</strong><div className="ellipsis sub" title={c.goal}>{c.goal}</div></div></div>
+            <span className="ellipsis" title={c.module}>{c.module}</span>
+            <span className="ellipsis" title={sceneSurface(c)}>{sceneSurface(c)}</span>
+            <span className="ellipsis" title={sceneScope(c)}>{sceneScope(c)}</span><ChevronRight size={15}/>
+          </button>;
+        })}</div><Pager total={rows.length} limit={limit} offset={start} change={paginate}/></>:
+      <Empty icon={ListChecks} title={req.busy?'正在读取用例…':list.length?'没有匹配的业务场景':'暂无可单独运行的业务用例'}
+        desc={!req.busy&&!list.length?'可同步团队用例，或在任务中心新建提测。':''}>
+        {!req.busy&&!!list.length&&<div className="row">{filtered&&<Btn onClick={()=>{reset();set('');}}>清除筛选</Btn>}
+          {found.some(c=>c.audience===other)&&<Btn primary onClick={()=>change(other)}>查看{audiences[other]}</Btn>}</div>}
+      </Empty>}
+    </Card>
   </Page>;
 }
 export function CaseView({item:c}){
-  const {job,open}=useApp(),[platform,choose]=useState('');
-  const run=type=>job({type,caseId:c.id,platform});
-  const platforms=c.platforms.filter(x=>['android','ios'].includes(x));
-  return <Modal side width={648} icon={ListChecks} title={c.name} subtitle={c.id} footer={<>
-    {platforms.length>0&&<Select aria-label="执行平台" value={platform} onChange={choose} options={[['','自动选平台'],...platforms.map(x=>[x,x==='android'?'Android':'iOS'])]}/>}
-    <div className="spacer"/><Btn onClick={()=>run('plan')} icon={Workflow}>预览计划</Btn><Btn primary icon={Play} onClick={()=>run('run')}>个人运行</Btn></>}>
-    <div className="tag-line">{c.channels.map(v=><span className="tag blue" key={v}>{channel(v)}</span>)}
-    {c.subject&&<span className="tag">{c.subject}</span>}{c.environment&&<span className="tag">{envNames[c.environment]||c.environment}</span>}{c.executor&&<span className="tag">{c.executor}</span>}<div className="spacer"/><CopyBtn text={c.id} label="复制编号"/></div>
-    <Note>个人运行会使用独立记录。正式提测请在任务中心点击「运行」，Pico 会自动跟进派单。</Note>
-    {!!c.areas.length&&<><CardTitle>业务范围</CardTitle><p className="selectable">{c.areas.map(printable).join(' · ')}</p></>}
-    {!!c.preconditions.length&&<><CardTitle>前置条件</CardTitle><ul className="bullets selectable">{c.preconditions.map((x,i)=><li key={i}>{printable(x)}</li>)}</ul></>}
-    {!!c.steps.length?<><CardTitle count={c.steps.length}>操作与预期</CardTitle><div className="steps selectable">{c.steps.map((r,i)=><div key={i}><i>{i+1}</i><div><b>{printable(r.action)} {printable(r.target)}</b>{r.expectation&&<p>{printable(r.expectation)}</p>}</div></div>)}</div></>:<Note>具体步骤由执行器定义，可先预览运行计划。</Note>}
-    {!!c.gaps.length&&<><CardTitle>覆盖限制</CardTitle><ul className="bullets">{c.gaps.map((x,i)=><li key={i}>{printable(x)}</li>)}</ul></>}
+  const {job,act,state:s}=useApp(),[platform,choose]=useState(''),[pending,wait]=useState('');
+  const [preview,show]=useState(''),status=preview&&s.jobs.find(j=>j.id===preview);
+  const busy=!!pending||!!preview&&(!status||active(status));
+  const ready=status?.state==='finished',failed=status&&!active(status)&&!ready;
+  const issue=useRequest(()=>api('result',{id:preview}),[preview,!!failed],{disabled:!failed});
+  const device=platform==='ios'?'iPhone':platform==='android'?'Android':c.defaultPlatform||sceneSurface(c);
+  const run=async type=>{
+    if(busy)return;
+    wait(type);
+    const data={type,caseId:c.id,stamp:c.stamp,platform};
+    try{
+      if(type==='plan')show(await act('job',data)||'');
+      else await job(data);
+    }finally{wait('');}
+  };
+  return <Modal side width={626} icon={ListChecks} title={c.name} subtitle={[audiences[c.audience],c.module,sceneSurface(c),sceneScope(c)].join(' · ')} footer={<>
+    {!!c.platforms.length&&<Select aria-label="执行平台" value={platform} disabled={busy} onChange={v=>{choose(v);show('');}} options={[['',c.defaultPlatform?c.defaultPlatform+'（默认）':'默认平台'],...c.platforms.map(x=>[x,x==='android'?'Android':'iOS'])]}/>}
+    <div className="spacer"/><Btn disabled={busy} busy={busy&&pending!=='run'} onClick={()=>run('plan')} icon={ready?Check:Workflow}>{ready?'重新预览':'预览计划'}</Btn><Btn primary disabled={busy} busy={pending==='run'} onClick={()=>run('run')} icon={Play}>个人运行</Btn></>}>
+    {ready&&<div className="scene-preview" role="status"><CircleCheck size={17}/><div><strong>仅运行 1 条业务用例</strong>
+      <p>{sceneScope(c)} · {device} · {c.steps.length} 步　预览已完成，尚未开始执行。</p></div></div>}
+    {!!failed&&<Note kind="coral">{issue.data||issue.error||'暂时无法预览，请刷新用例后重试。'}</Note>}
+    <section className="scene-intro selectable">
+      <h3><Target size={16}/>核对目标</h3><p>{c.goal}</p>
+      {c.before&&<><h3>开始前</h3><p>{c.before}</p></>}
+    </section>
+    <CardTitle count={c.steps.length}>操作与预期</CardTitle>
+    <div className="steps scene-steps selectable">{c.steps.map((r,i)=><div key={i}><i>{i+1}</i><div><b>{r.action}</b>{r.expectation&&<p>{r.expectation}</p>}</div></div>)}</div>
+    {c.limit&&<Note>{c.limit}</Note>}
+    <div className="row scene-foot"><span className="sub">个人运行只执行这一条，结果保存在任务中心。</span><div className="spacer"/><CopyBtn text={c.id} title="复制用例编号" label="复制编号"/></div>
   </Modal>;
 }
 

@@ -3,7 +3,7 @@ import {Reply} from './conversations.jsx';
 import React,{useEffect,useState,useMemo,useRef} from 'react';
 import {ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Box,ChevronRight,ChevronDown,Check,CheckCircle2,CircleAlert,Clock,FileText,FileSpreadsheet,FolderOpen,History,Image as ImageIcon,Layers,ListChecks,ListTree,Paperclip,Pin,PinOff,Pause,Play,Plus,RotateCcw,RefreshCw,Search,Square,SquareTerminal,Timer,Trash2,Workflow,X} from 'lucide-react';
 import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,envNames,labelStatus,roleName,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
-import {Scope,TaskRows,TaskAvatar} from './overview.jsx';
+import {Scope,TaskRows,TaskAvatar,ContinueCase} from './overview.jsx';
 import {subjects,envChoices} from './settings.jsx';
 
 const unfinished=t=>['running','starting'].includes(t.status);
@@ -182,6 +182,21 @@ function DispatchRows({items}){
       <LabelValue label="回执">{d.hasReceipt?'本轮已收到':'尚无有效回执'} · {fmtTime(d.at,true)}</LabelValue>
     </div></details>)}</div>;
 }
+function CaseGuide({task,options}){
+  if(!options.length)return null;
+  const option=options.length===1?options[0]:null;
+  const message=!option?'选一条用例继续。':option.mode==='sms'?'点「继续任务」，在打开的 H5 窗口完成短信登录。':
+    ['manage','consumer'].includes(option.mode)?'登录后点「继续任务」。如果登录窗口已关闭，可先点「继续任务」重新打开。':
+    option.mode==='login'?'请在测试窗口或设备上完成登录，再点「继续任务」。':'处理完阻塞后，点「继续任务」。';
+  return <div className="stack">
+    <Note>{message} Pico 只会从头核验所选用例，保留原任务和历史结果。</Note>
+    {options.length>1&&options.map(o=><div className="row" key={o.runId}>
+      <strong className="ellipsis grow" title={o.name}>{o.name}</strong>
+      {o.mode!=='retry'&&<small className="amber">{o.mode==='sms'?'短信登录':'手动登录'}</small>}
+      <ContinueCase small task={task} option={o}/>
+    </div>)}
+  </div>;
+}
 export function TaskDetail({id}){
   const {state:s,open,pref,act,job}=useApp();
   const live=s.tasks.find(t=>t.id===id);
@@ -190,11 +205,12 @@ export function TaskDetail({id}){
   const data=req.data,t=live||data?.task,p=percent(t),pinned=s.config.pinnedTask===id;
   const [tab,choose]=useState('main'),[limit,more]=useState(25);
   if(!t)return <Modal title="任务详情">{req.error?<Note kind="amber">{req.error}</Note>:<Spinner/>}</Modal>;
-  const opts=[['main','概览'],['queue','派单',t.dispatchCount],['criteria','验收项',t.criterionCount],['runs','执行',t.runCount],['report','报告']];
+  const opts=[['main','概览'],...t.personal?[]:[['queue','派单',t.dispatchCount],['criteria','验收项',t.criterionCount]],['runs','执行',t.runCount],['report','报告']];
   const commands=[...(id.startsWith('chat-prd-')?[['resume','核对提测计划',RefreshCw]]:[]),
     ...(t.knowledgeRevision?[['queue','派单状态',Workflow],['candidates','候选用例',ListChecks],['knowledge','知识回执',BookOpen]]:[]),
     ['report','生成累计报告',FileText]];
-  const external=!running&&(unfinished(t)||['running','starting','queued','waiting'].includes(t.service?.status)||s.jobs.some(j=>j.taskId===id&&active(j)));
+  const external=!running&&!t.runningCase&&(unfinished(t)||['running','starting','queued','waiting'].includes(t.service?.status)||s.jobs.some(j=>j.taskId===id&&active(j)));
+  const options=external?[]:t.resumeCases||[];
   if(t.draft)return <Modal title="提测草稿" subtitle={fmtTime(t.at,true)} icon={FileText} width={520} footer={<>
     <TaskActions run={running} task={t} modal/><div className="spacer"/>
     <Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':'继续运行'}</Btn></>}>
@@ -205,10 +221,15 @@ export function TaskDetail({id}){
     <Btn ghost small icon={pinned?PinOff:Pin} onClick={()=>pref({pinnedTask:pinned?'':id})}>{pinned?'取消固定':'固定到桌面'}</Btn><div className="spacer"/>
     {id.startsWith('chat-prd-')&&!t.draft&&<Btn ghost small icon={SquareTerminal} onClick={()=>open('conversations',{taskId:id})}>需求会话</Btn>}
     {!id.startsWith('chat-prd-')&&<Btn icon={SquareTerminal} small onClick={()=>job({type:'codexReview',taskId:id})}>Codex 核对</Btn>}
+    {t.runningCase?<Btn primary icon={Play} onClick={()=>open('job',{id:t.runningCase})}>查看进度</Btn>:
+      options.length===1&&<ContinueCase task={t} option={options[0]}/>}
     {id.startsWith('chat-prd-')&&!external&&<Btn primary icon={Play} onClick={()=>running?open('job',{id:running.id}):job({type:'codexTest',taskId:id})}>{running?'查看进度':t.status==='paused'||data?.background?'继续运行':'运行'}</Btn>}</>}>
     <div className="row task-summary"><Ring size={61} stroke={4.5} value={p} color={tone(t.status)} busy={p===null&&active(t)}><b>{p===null?'—':p+'%'}</b></Ring>
       <div className="grow"><div className="row"><Status value={t.status}/><Scope task={t} full/></div><p className="selectable">{t.step}</p></div>
-      {external?<span className="sub">其他进程执行中</span>:<TaskActions run={running} task={t} modal/>}</div>
+      {external?<span className="sub">其他进程执行中</span>:!t.runningCase&&<TaskActions run={running} task={t} modal/>}</div>
+    <CaseGuide task={t} options={options}/>
+    {t.resumeIssue&&<Note kind="amber">{t.resumeIssue}</Note>}
+    {t.reportOutdated&&<Note>已有新的执行记录。历史报告仍保留，可在「报告」中重新生成。</Note>}
     {external&&<Note>此任务由其他操作、执行聊天或服务控制。请先在原入口处理，再移入回收站。</Note>}
     {t.status==='paused'&&<Note>已保留任务编号和回执。继续时会先核对进度，再处理剩余步骤。</Note>}
     <DeviceCheck task={t}/>
@@ -218,7 +239,9 @@ export function TaskDetail({id}){
     {tab==='criteria'&&data?.gaps?.some(Boolean)&&<Card><CardTitle>待核对原文</CardTitle><p className="selectable preview-text">{data.gaps.filter(Boolean).join('\n')}</p></Card>}
     {data?<>{tab==='main'?<>
       {running?<button className="live-codex row" onClick={()=>open('job',{id:running.id})}><Spinner size={15}/><b>Codex</b><span className="grow ellipsis">{running.step}</span>查看进度 <ChevronRight size={14}/></button>:data.background&&<details className="disclosure"><summary><ChevronRight size={14}/><strong className="grow">{data.background.historical?'历史记录 · 派单已有新进展':'上次运行记录'}</strong><Status value={data.background.state}/><small>{ago(data.background.at)}</small></summary><div className="details-body"><Reply text={data.background.summary}/></div></details>}
-      <Breakdown items={[[t.unit||'完成进度',t.total?t.done+' / '+t.total:'—','mint'],['已收回执',t.receipts],['受阻派单',t.blocked,t.blocked?'amber':'dim'],['报告结论',t.verdict||'—']]}/>
+      <Breakdown items={[[t.unit||'完成进度',t.total?t.done+' / '+t.total:'—','mint'],
+        ...t.personal?[['执行记录',t.runCount],['待处理用例',t.caseBlocks,t.caseBlocks?'amber':'dim']]:
+          [['已收回执',t.receipts],['受阻派单',t.blocked,t.blocked?'amber':'dim']],['报告结论',t.verdict||'—']]}/>
       <Note>{t.progressKind==='dispatch'?'每张派单只计最新一轮。收到有效通过或失败回执才算有结论。':t.progressKind==='case'?'按计划内用例的最新执行结论统计进度。':'验收项等待拆解或补充。'} 进度和业务验收结论分开统计。</Note>
       {t.service&&<LabelValue label="服务队列">{t.service.step} · 待处理 {t.service.queued}</LabelValue>}
       <CardTitle>常用操作</CardTitle><div className="action-grid">{commands.map(([type,label,Icon])=><Btn icon={Icon} key={type} onClick={()=>type==='knowledge'?open('knowledge',{id}):job({type,taskId:id})}>{label}</Btn>)}</div>
@@ -267,7 +290,7 @@ function ConnectionResult({job:j,text,device}){
 }
 function CaseRunResult({job,text}){
   if(active(job))return <div className="connection-result">
-    {job.phase==='web-login'?<Note kind="amber">{job.note}</Note>:<span className="sub" role="status">正在执行已确认的用例。需要本人授权时请留意测试窗口。</span>}
+    {job.phase==='web-login'?<Note kind="amber">{job.note}</Note>:!job.note&&<span className="sub" role="status">正在执行已确认的用例。需要本人授权时请留意测试窗口。</span>}
   </div>;
   let report;
   try{report=JSON.parse(text);}catch{}
@@ -305,6 +328,7 @@ export function JobDetail({id}){
   const j=s.jobs.find(x=>x.id===id),live=active(j);
   const output=useRequest(()=>api('result',{id}),[id,j?.state,live?s.checkedAt:0],{keep:true});
   const auto=j?.type==='codexTest',isNew=j?.type==='intake',ready=j?.taskId&&s.tasks.find(t=>t.id===j.taskId);
+  const options=j?.type==='run'&&!live&&ready?.resumeCases?.filter(o=>j.resultRuns?.includes(o.runId))||[];
   const pct=j?.percent??percent(j);
   return <Modal icon={SquareTerminal} title={j?.label||'本地操作'} subtitle={j?fmtTime(j.started,true)+' 启动'+(j.pid?' · PID '+j.pid:'')+(j.port?' · 127.0.0.1:'+j.port:''):''} width={auto?730:680}
     footer={<><Btn ghost onClick={dismiss}>{live?auto?'收起':'在后台继续':'关闭'}</Btn><div className="spacer"/>
@@ -316,6 +340,7 @@ export function JobDetail({id}){
       {auto&&!live&&j.reason==='version'&&<Btn onClick={()=>act('site',{id:'codex'})}>获取 Codex</Btn>}
       {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
       {ready&&<Btn icon={ListChecks} onClick={()=>open('task',{id:j.taskId})}>任务详情</Btn>}
+      {options.length===1&&<ContinueCase task={ready} option={options[0]}/>}
       {ready&&!live&&(isNew||auto&&j.state!=='finished')&&<Btn primary icon={Play} onClick={()=>job({type:'codexTest',taskId:j.taskId})}>{isNew?'运行':'继续运行'}</Btn>}</>}>
     {j?<><div className="row"><Status value={j.state}/><span className="sub grow">{j.step||j.note||(j.daemon&&live?'常驻服务':'')}</span>
       {pct!=null&&<b>{pct}%</b>}{j.finished?<small>用时 {Math.max(.1,(j.finished-j.started)/1000).toFixed(1)} 秒</small>:<small>{elapsed(j.started)}</small>}</div>
@@ -334,6 +359,8 @@ export function JobDetail({id}){
       <ConnectionResult job={j} text={output.data} device={s.devices.find(d=>d.id===j.device)}/>:
       j.type==='run'?<CaseRunResult job={j} text={output.data}/>:
       auto&&output.data?<Reply text={output.data}/>:<TextResult text={output.data} empty={live?(j.daemon&&j.state==='running'?'服务已启动，等待客户端连接。':'正在执行…'):'正在读取输出…'}/>}
+    <CaseGuide task={ready} options={options}/>
+    {j.type==='run'&&!live&&ready?.resumeIssue&&<Note kind="amber">{ready.resumeIssue}</Note>}
     {(isNew||auto)&&ready&&<DeviceCheck task={ready} compact/>}
     {isNew&&j.taskId&&(ready?.gapCount?<Note kind="amber">已登记，还有 {ready.gapCount} 处原文待核对。可在「任务详情 → 验收项」查看，点击运行后继续核对。</Note>:
       <Note kind="mint">需求已登记。点击「运行」即可从当前任务启动测试。</Note>)}</>:<Spinner/>}

@@ -9,7 +9,9 @@ import {mergeSelection,normalizeDevices,unionDevices} from './device-review.mjs'
 import {runPrd} from './qa-run.mjs';
 import {toolArguments,projectAction,isProjectQuery} from './project-assistant.mjs';
 import {codexEnvironment,ensureLogin,invokeCodex} from './codex-run.mjs';
+import {personalTask} from './case-resume.mjs';
 const guard=fileURLToPath(new URL('./stop-service.cjs',import.meta.url));
+const caseRunner=fileURLToPath(new URL('./case-resume.mjs',import.meta.url));
 const finalStates=new Set(['finished','failed','blocked','stopped','error','paused']);
 const json=s=>{try{return JSON.parse(s);}catch{return null;}};
 export const services={
@@ -37,14 +39,19 @@ export function commandFor(input,config) {
       if(!input.query?.trim()||input.query.length>500)throw new Error('请填写简短的检索词。');
       return command('检索业务知识',['search-knowledge',input.query.trim()]);
     }
+    case 'resumeCase':{
+      if(!personalTask(id)||input.target?.taskId!==id||!isId(input.target.runId)||['run','plan'].includes(input.target.mode))
+        throw Error('请从用例库的原任务继续。');
+      return {label:'继续执行用例',entry:caseRunner,args:[],stdin:JSON.stringify(input.target),critical:true};
+    }
     case 'plan':
     case 'run': {
       if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.caseId)|| !['ios','android',''].includes(input.platform||''))throw new Error('请选择有效的用例与终端。');
-      const target=[input.caseId,...(input.platform?['--platform',input.platform]:[])];
-      if(input.type==='plan')return command('预览关联用例',['plan',...target]);
-      requireId();
-      if(!/^hud-[\da-f-]{8,}$/i.test(id))throw new Error('个人运行请使用系统生成的独立编号。');
-      return command('运行用例与关联项',['run-plan',id,...target],{critical:true});
+      const run=input.type==='run';
+      if(input.target?.caseId!==input.caseId||input.target.platform!==(input.platform||''))throw Error('请重新选择业务场景。');
+      if(run&&!personalTask(id))throw Error('个人运行请使用系统生成的独立编号。');
+      return {label:run?'运行单条用例':'预览计划',entry:caseRunner,args:[],critical:run,
+        stdin:JSON.stringify({...input.target,mode:input.type,...(run&&{taskId:id})})};
     }
     case 'service':case 'appium':case 'mcp':case 'ios': {
       const def=services[input.type],port=input.type==='service'?config.port:input.type==='ios'?iosPort(config):def.port;
@@ -65,7 +72,7 @@ export function commandFor(input,config) {
 function stringify(value) {
   return typeof value==='string'?value:JSON.stringify(value,null,2);
 }
-function formatResult(job,value,out,err,exit) {
+function formatResult(job,value,out,err,exit,preview) {
   if(job.type==='ios'&&exit!==0&&/Device is not connected|NoDeviceConnected|No device found/i.test(out+'\n'+err)){
     job.state='blocked';
     return '没有可连接的 iPhone。请用数据线连接、解锁并信任此电脑，开启 Web 检查器后重试。若指定了默认设备，请核对 UDID。';
@@ -81,8 +88,8 @@ function formatResult(job,value,out,err,exit) {
   }
   if(job.type==='resume'&&value)return stringify({title:value.title,scope:value.scope,overallStatus:value.overallStatus,
     testingComplete:value.testingComplete,knowledgeComplete:value.knowledgeComplete,workItems:value.workItems,criteria:value.criteria});
-  if(job.type==='plan'&&value)return stringify({status:value.status,cases:value.cases?.map(c=>({id:c.id,name:c.name,executor:c.executor})),
-    unmatched:value.unmatched,uncoveredAreas:value.uncoveredAreas});
+  if(job.type==='plan'&&value?.plan?.cases?.length===1)
+    return '仅运行 1 条业务用例\n'+value.plan.cases[0].name+'\n\n'+preview;
   if(job.type==='search'&&value)return stringify(value);
   if(job.type==='report'&&exit===0)return '累计报告已更新。请从任务详情打开最新报告。';
   return value?stringify(value):[out.trim(),err.trim()].filter(Boolean).join('\n') || (exit===0?'执行已结束。':'执行器未返回详情。');
@@ -230,11 +237,14 @@ export class Jobs {
     const c=this.config;
     if(input.type==='run')input={...input,taskId:'hud-'+randomUUID()};
     const spec=commandFor(input,c);
+    const retry=input.type==='resumeCase'?input.target:null;
+    if(retry)input={type:'run',taskId:retry.taskId,platform:retry.platform};
     if(spec.critical&&this.active.some(j=>j.critical))throw new Error('已有本地执行操作，结束后再试。');
     if(spec.daemon&&this.active.some(j=>j.type===input.type||j.port===spec.port))throw new Error('该服务或端口已由工作台占用。');
     const current = this.active.find(j=>j.type===input.type&&j.taskId===input.taskId&&input.taskId);
     if(current)return current.id;
-    const job=await this.begin({type:input.type,label:spec.label,taskId:input.taskId,workflow:input.workflow,critical:!!spec.critical,port:spec.port,daemon:!!spec.daemon,device:input.device,platform:input.type==='run'?input.platform:undefined});
+    const job=await this.begin({type:input.type,label:spec.label,taskId:input.taskId,workflow:input.workflow,critical:!!spec.critical,port:spec.port,daemon:!!spec.daemon,device:input.device,platform:input.type==='run'?input.platform:undefined,
+      ...(retry&&{resumedFrom:retry.runId,step:'正在重新核验用例',note:retry.mode==='retry'?'':retry.mode==='sms'?'请在独立 H5 窗口完成短信登录，核验后自动继续。':'如出现登录窗口，请在测试端完成授权，核验后自动继续。'})});
     const execute=async()=>{
       const cwd=await validateProject(c.workspace);
       if(spec.port && await listening(spec.port))throw new Error('端口 '+spec.port+' 已被其他进程占用，未启动重复实例。');
@@ -242,7 +252,7 @@ export class Jobs {
       const env=executionEnv(this.rt,c,process.env,input.type);
       if(input.type==='mcp')env.REGRESSION_MCP_HTTP_PORT=String(spec.port);
       const node=runtimePaths(this.rt).node;
-      const args=spec.entry?[...(input.type==='service'?['--require',guard]:[]),join(cwd,spec.entry),...spec.args]:spec.args;
+      const args=spec.entry?[...(input.type==='service'?['--require',guard]:[]),spec.entry===caseRunner?caseRunner:join(cwd,spec.entry),...spec.args]:spec.args;
       const probe=input.type==='checkAndroid'||input.type==='checkIos',personal=input.type==='run';
       const child=spawn(spec.entry?node:env.HOSPITAL_IOS_INSPECTOR_PYTHON,args,
         {cwd,env,windowsHide:true,stdio:input.type==='service'||probe||personal?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe']});
@@ -296,8 +306,10 @@ export class Jobs {
         if(failure)return this.complete(job,'error','启动失败，请检查执行器和路径。');
         const value=json(out);
         job.exit=code;
+        if(personal&&value?.taskId===job.taskId&&Array.isArray(value.results))
+          job.resultRuns=value.results.map(r=>r?.runId).filter(isId);
         job.state=code===0?'finished':code===3||value?.status==='BLOCKED'?'blocked':code===1?'failed':'error';
-        const output=formatResult(job,value,out,err,code);
+        const output=formatResult(job,value,out,err,code,input.preview);
         this.complete(job,job.state,output);
       });
     };

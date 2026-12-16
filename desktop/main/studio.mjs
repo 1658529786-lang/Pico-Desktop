@@ -9,6 +9,7 @@ import {defaults,isId,spec,iosPort} from '../shared/schema.mjs';
 import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,normalize,scrub,provision,validateProject,inside,publicConfig,executionEnv,runtimePaths} from './config.mjs';
 import {devices,ProcessMonitor,detect,mask,listening,hudHostAge} from './system.mjs';
 import {ProjectReader,prioritize} from './tasks.mjs';
+import {personalTask} from './case-resume.mjs';
 import {TaskShelf,working} from './task-shelf.mjs';
 import {prepareMini} from './mini-setup.mjs';
 import {Jobs,services} from './jobs.mjs';
@@ -184,6 +185,7 @@ export class Studio {
     this.hud=new AgentHud(this.rt,this.env.hud);
     if(!same)this.jobs=new Jobs({rt:this.rt,config:c,change:done=>{
       this.notify();
+      if(done?.type==='run'&&!this.installing&&!this.moving){void this.readTasks(true);return;}
       if(done)setTimeout(async()=>{
         if(this.installing||this.moving)return;
         if(['checkAndroid','checkIos','wda','tunnel','image'].includes(done.type)){
@@ -428,6 +430,11 @@ export class Studio {
     const tasks=split.tasks.map(t=>{
       const job=jobs.find(j=>j.type==='codexTest'&&j.taskId===t.id);
       const row={...t,deviceCheck:readiness(t.needs,data.devices,this.env,this.pub,data.deviceTime,t.id)};
+      const personal=jobs.find(j=>j.type==='run'&&j.taskId===t.id);
+      if(personal&&!personal.finished)return {...row,step:personal.step||'正在执行用例',status:'running',
+        at:Math.max(t.at,personal.started),resumeCases:[],runningCase:personal.id};
+      if(personal?.resumedFrom&&personal.finished>data.checkedAt&&personal.exit!=null)
+        row.resumeCases=row.resumeCases?.filter(r=>r.runId!==personal.resumedFrom);
       if(job&&!job.finished)return {...row,step:job.step,status:'running',at:Math.max(t.at,job.started)};
       if(job?.state==='paused'&&job.finished>=t.at&&!working(t))return {...row,status:'paused',step:job.step,at:job.finished};
       if(job&&['blocked','error','stopped'].includes(job.state)&&['idle','partial','review'].includes(t.status)&&job.finished>=t.at)
@@ -604,12 +611,43 @@ export class Studio {
     if(config!==this.config||this.saving||this.installing||this.moving||this.editingTask||!this.jobs.tools.includes(tool))
       throw Error('项目或可用工具已变化，未执行。');
   }
+  async resumeCase({taskId,runId},config){
+    if(!personalTask(taskId)||!isId(runId))throw Error('请从用例库的原任务继续。');
+    if(this.resumingCase)throw Error('正在核对待继续的用例，请稍候。');
+    this.resumingCase=true;
+    const revision=this.projectStatus.catalogRevision;
+    const resolveTarget=async()=>{
+      await this.readTasks(true);
+      if(this.config!==config||this.applyingProject||this.projectStatus.catalogRevision!==revision||
+         this.editingTask||this.installing||this.moving||this.saving||this.data.projectError||this.shelf.error)
+        throw Error('工作区或任务记录发生变化，请刷新后重试。');
+      if(this.jobs.active.some(j=>j.critical||j.taskId===taskId))throw Error('已有执行操作，请等待当前操作结束。');
+      const record=this.reader.tasks.get(taskId);
+      if(!record||this.shelf.split([record.view]).trash.length)throw Error('请先确认原任务仍在任务中心。');
+      const option=record.view.resumeCases?.find(o=>o.runId===runId);
+      const target=record.runs.find(r=>r.id===runId)?.continuation;
+      if(!option||!target)throw Error(record.view.resumeIssue||'这条执行记录已更新或不再需要继续，请查看原任务的最新进度。');
+      return {target,name:option.name};
+    };
+    try{
+      const selected=await resolveTarget();
+      const {target,name}=selected;
+      const scope=[target.subject,target.environment,target.platform].filter(Boolean).join(' · ');
+      await this.confirm('继续任务','继续「'+name+'」？',
+        [scope,target.mode==='retry'?'请确认阻塞原因已处理。':'请在测试端完成本人登录，Pico 会重新核验登录状态。',
+          '仅从头执行这一条用例，可能再次操作测试数据。保留原任务和历史结果，不重复执行关联用例。'].filter(Boolean).join('\n\n'),'继续任务');
+      const checked=await resolveTarget();
+      if(JSON.stringify(checked)!==JSON.stringify(selected))throw Error('用例已经变化，请重新确认。');
+      return await this.jobs.start({type:'resumeCase',taskId,target:{...target,name}});
+    }finally{this.resumingCase=false;}
+  }
   async job(input) {
     if(this.editingTask||this.installing)throw Error('正在处理任务或准备更新，稍后再试。');
     const c=this.config;
     const fresh=input.type==='run'||['codexTest','intake','codexProject'].includes(input.type)&&!input.taskId;
     if(!fresh&&(this.applyingProject||this.projectStatus?.starter&&this.projectSync))await this.projectSync;
     if(this.config!==c||this.applyingProject&&!fresh)throw Error('项目正在切换，请刷新后重试。');
+    if(input.type==='resumeCase')return this.resumeCase(input,c);
     let data={type:input.type,taskId:input.taskId,query:input.query,caseId:input.caseId,platform:input.platform};
     if(data.type==='codexProject'||data.type==='codexTool'){
       const useTool=data.type==='codexTool';
@@ -697,13 +735,25 @@ export class Studio {
       if(ios&&(!now.wda||!['ready','onDemand'].includes(now.tunnel)))throw Error('请先核对 WDA 和原生控制隧道。');
       data.serial=this.deviceMap.get(input.device);
       data.device=input.device;data.version=now.version;
-    }else if(data.type==='run') {
-      data.workflow=await this.prepareWorkflow(c);
+    }else if(data.type==='run'||data.type==='plan') {
+      const run=data.type==='run';
+      if(run)data.workflow=await this.prepareWorkflow(c);
+      else await this.beforeAnalysis();
       const revision=this.projectStatus.catalogRevision;
-      const row=(await this.reader.catalog()).find(x=>x.id===input.caseId);
-      if(!row)throw new Error('找不到已登记用例。');
-      await this.confirm('个人运行','运行「'+row.name+'」及关联用例？',
-        [data.workflow?.text,'使用独立编号和当前授权配置，可能操作目标页面、设备或测试数据。正式提测请在原任务点「运行」，Pico 会自动串行派单。'].filter(Boolean).join('\n\n'),'开始运行');
+      const {scene:row,target}=await this.reader.personalCase(input);
+      const surface=target.platform==='android'?'Android':target.platform==='ios'||row.iosOnly?'iPhone':
+        row.channels.map(ch=>({app:'App',web:'Web',h5:'H5',miniapp:'微信小程序'})[ch]).join('、');
+      const scope=[row.audience==='operator'?'运营后台':'用户端',row.subject,
+        ({qa:'QA',stage:'预发',product:'生产'})[row.environment]||row.environment,surface].filter(Boolean).join(' · ');
+      data.taskId=undefined;
+      if(run){
+        await this.confirm('个人运行','仅运行「'+row.name+'」？',
+          [scope,row.goal,row.limit,data.workflow?.text,'将使用当前授权配置，可能操作页面、设备或测试数据。本次单独记录，不执行关联用例。'].filter(Boolean).join('\n\n'),'开始运行');
+        await this.reader.personalCase(input);
+      }else data.preview=[scope,row.before&&'开始前  '+row.before,
+        ...row.steps.map((s,i)=>(i+1)+'. '+s.action+(s.expectation?'\n   '+s.expectation:'')),row.limit,
+        '仅预览，不会操作设备或创建任务。'].filter(Boolean).join('\n\n');
+      data.target=target;
       if(this.applyingProject||this.projectStatus.catalogRevision!==revision||this.saving||this.installing||this.moving)
         throw Error('用例或工程正在变化，请重新核对后运行。');
     }else if(Object.hasOwn(services,data.type)) {
@@ -711,7 +761,7 @@ export class Studio {
       const details={service:'本地服务将读取已有队列，并可能按授权执行排队任务。',mcp:'允许本机客户端调用回归工具，可能包含写操作，仅在受信任的电脑上开启。',appium:'允许本机 MCP 客户端控制已授权设备。',ios:'请先在目标 iPhone 中开启 Web 检查器。'};
       await this.confirm('启动服务','在本机启动 '+def.label+'？',details[data.type]+'\n127.0.0.1 · 端口 '+(data.type==='service'?c.port:data.type==='ios'?iosPort(c):def.port),'启动');
     }
-    if(['intake','resume','search','report','plan'].includes(data.type))await this.beforeAnalysis();
+    if(['intake','resume','search','report'].includes(data.type))await this.beforeAnalysis();
     if(c!==this.config)throw new Error('项目已切换。');
     return this.jobs.start(data);
   }

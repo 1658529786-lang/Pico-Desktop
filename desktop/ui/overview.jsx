@@ -10,15 +10,31 @@ export function TaskAvatar({task,size=34}){
 export function Scope({task,full=false}){
   return <span className="scope">{[task.subject,envNames[task.environment],...task.channels.slice(0,full?4:2).map(channel)].filter(Boolean).join(' · ')||task.kind}</span>;
 }
+export function ContinueCase({task,option,small=false}){
+  const {job,open}=useApp();
+  const [pending,setPending]=useState(false);
+  const resume=async()=>{
+    if(!option)return open('task',{id:task.id});
+    if(pending)return;
+    setPending(true);
+    try{await job({type:'resumeCase',taskId:task.id,runId:option.runId});}
+    finally{setPending(false);}
+  };
+  return <Btn small={small} primary icon={Play} busy={pending} onClick={resume}
+    title={option?'仅重新核验「'+option.name+'」，保留原任务和历史结果':'选择要继续的用例'}>继续任务</Btn>;
+}
 export function TaskRows({items,compact=false}){
   const {open,state}=useApp();
   return <div className={cn('tasklist',compact&&'short')}>{items.map(t=>{
     const p=percent(t);
-    return <button key={t.id} className="task-row" onClick={()=>open('task',{id:t.id})}>
+    const options=t.resumeCases||[],showResume=!compact&&options.length>0;
+    const row=<button key={t.id} className="task-row" onClick={()=>t.runningCase?open('job',{id:t.runningCase}):open('task',{id:t.id})}>
       <TaskAvatar task={t}/><div className="grow"><strong title={t.title} className="ellipsis">{t.id===state.config.pinnedTask&&<Pin className="mint" size={12}/>} {t.title}</strong>
-      <div className="sub ellipsis"><Scope task={t}/>{!compact&&<> · {t.kind}</>}</div></div>
+      <div className="sub ellipsis"><Scope task={t}/>{!compact&&<> · {options.some(o=>o.mode!=='retry')?<span className="amber">等待手动登录</span>:t.kind}</>}</div></div>
       {!compact&&<div className="row-progress"><Bar value={p} color={tone(t.status)} indeterminate={p===null&&active(t)}/><small>{p===null?'—':t.done+' / '+t.total}</small></div>}
-      <Status value={t.status}/><time title={fmtTime(t.at,true)}>{ago(t.at)}</time><ChevronRight className="end-chevron" size={15}/></button>;
+      <Status value={t.status}/><time title={fmtTime(t.at,true)}>{ago(t.at)}</time>{!showResume&&<ChevronRight className="end-chevron" size={15}/>}</button>;
+    return showResume?<div key={t.id} className="job-item">{row}<div className="task-actions">
+      <ContinueCase small task={t} option={options.length===1?options[0]:null}/></div></div>:row;
   })}</div>;
 }
 export function StatChart({data,range='24h',height=86}) {

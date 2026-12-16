@@ -3,7 +3,7 @@
   "productName": "Pico",
   "description": "测试工作台与桌面进度",
   "private": true,
-  "version": "1.0.6",
+  "version": "1.0.8",
   "type": "module",
   "main": "main/index.mjs",
   "engines": {
