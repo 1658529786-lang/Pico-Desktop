@@ -4,20 +4,31 @@ import {lstat,readdir,realpath,readFile} from 'node:fs/promises';
 import {hash,readJson,inside,atomic} from './config.mjs';
 import {mask} from './system.mjs';
 
-export function requirementsFor(requirement,dispatches=[]){
+// A negative portal mention is not a browser requirement. Keep other affirmative
+// channels in the same sentence and actual dispatches authoritative.
+const browserTerm='(?:(?:严肃医疗|消费医疗)?(?:运营|管理|财务|商家|结算|供应商|医疗)?后台|Web|H5|浏览器)';
+const browserExclusion=new RegExp([
+  '(?:无需|不需(?:要)?|不含|不测|不涉及|排除|不要求|不包含|跳过)\\s*(?:测试|核对|验证|访问)?\\s*'+browserTerm+'(?:端|测试)?',
+  browserTerm+'(?:端)?\\s*(?:不在本次范围|暂不测试|无需验证|本次不测)'
+].join('|'),'giu');
+function inferRequirements(requirement,dispatches){
   const need=new Set(),mobile=new Set();
+  let browserExcluded=false;
   const read=(c,title='')=>{
     if(!c||c.verification==='whitebox'||c.role==='source-whitebox')return;
     const source=[c.text,c.expected,c.title,c.description,c.sourceRange?.original,title].filter(s=>typeof s==='string').join(' ');
     const noPhone=/(?:无需|不需(?:要)?|不测|不涉及|排除|不要求|不包含|跳过)\s*(?:手机|真机|App)(?:端|真机|测试)?/i.test(source);
-    const content=source
-      .replace(/(?:无需|不需(?:要)?|不含|不测|不涉及|排除|不要求|不包含|跳过)\s*(?:[iI][oO][sS]|iPhone|安卓|Android|苹果|手机|小程序|微信开发者工具|真机|Web|H5|浏览器|IDE|App)(?:端|真机|测试)?/giu,'')
-      .replace(/(?:Android|iPhone|iOS|安卓|苹果|小程序|真机|Web|H5|IDE|App)(?:端)?\s*(?:不在本次范围|暂不测试|无需验证)/giu,'');
+    const kept=source.replace(browserExclusion,'');
+    if(kept!==source)browserExcluded=true;
+    const content=kept
+      .replace(/(?:无需|不需(?:要)?|不含|不测|不涉及|排除|不要求|不包含|跳过)\s*(?:[iI][oO][sS]|iPhone|安卓|Android|苹果|手机|小程序|微信开发者工具|真机|IDE|App)(?:端|真机|测试)?/giu,'')
+      .replace(/(?:Android|iPhone|iOS|安卓|苹果|小程序|真机|IDE|App)(?:端)?\s*(?:不在本次范围|暂不测试|无需验证)/giu,'');
     const explicit=Array.isArray(c.platforms)?c.platforms:[];
     const android=c.platform==='android'||explicit.includes('android')||c.channel==='android'||c.role==='app-android'||/android|安卓/i.test(content);
     const ios=c.platform==='ios'||explicit.includes('ios')||c.channel==='ios'||c.role==='app-ios'||/\biOS\b|iPhone|iPad|苹果端|苹果手机|苹果真机/i.test(content);
     if(['miniapp','mini','wechat-miniapp'].includes(c.channel)||c.role==='wechat-miniapp'||explicit.includes('miniapp')||/小程序|微信(?:开发者工具|IDE)|\b(?:Minium|miniapp|IDE)\b/i.test(content))need.add('mini');
-    if(['web','h5'].includes(c.channel)||['operations-web','patient-h5'].includes(c.role)||explicit.some(k=>['web','h5'].includes(k))||/\bH5\b|运营后台|管理后台|浏览器|网页|PC\s*端|\bWeb\b|Web\s*端/i.test(content))need.add('web');
+    const portal=/(?:运营|管理|财务|商家|结算|供应商|医疗)后台|(?:结算管理|打款单确认)\s*(?:→|>|＞|\/|»|›|—|-)\s*(?:打款单确认|打款详情)/.test(content);
+    if(['web','h5'].includes(c.channel)||['operations-web','patient-h5'].includes(c.role)||explicit.some(k=>['web','h5'].includes(k))||portal||/\bH5\b|浏览器|网页|PC\s*端|\bWeb\b|Web\s*端/i.test(content))need.add('web');
     if(c.channel==='app'&&!noPhone||['ios','android'].includes(c.channel)||/^(?:app-android|app-ios)$/.test(c.role)||android||ios||/真机|手机实测|移动端|(?:^|[^a-z])app(?:\b|端|内)/i.test(content)){
       if(android)mobile.add('android');
       if(ios)mobile.add('ios');
@@ -25,7 +36,11 @@ export function requirementsFor(requirement,dispatches=[]){
     }
   };
   const criteria=Array.isArray(requirement?.criteria)?requirement.criteria:[];
-  if(!criteria.length&&requirement)read(requirement,requirement.title);
+  if(!criteria.length&&requirement){
+    read(requirement,requirement.title);
+    if(!requirement.intakeGaps?.length&&typeof requirement.source?.text==='string'&&!/仅白盒|只查代码/.test(requirement.source.text))
+      read({text:requirement.source.text});
+  }
   else if(criteria.some(c=>c.verification!=='whitebox'&&c.role!=='source-whitebox'))read({text:requirement?.title});
   for(const channel of Array.isArray(requirement?.channels)?requirement.channels:[]){
     if(!criteria.some(c=>c.channel===channel))read({channel});
@@ -35,12 +50,17 @@ export function requirementsFor(requirement,dispatches=[]){
   // assertion yet. Include its device in the advisory, never in the verdict.
   for(const gap of Array.isArray(requirement?.intakeGaps)?requirement.intakeGaps:[]){
     const text=gap?.sourceRange?.original;
-    if(typeof text==='string'&&!/仅白盒|只查代码|无需实测|不在本次范围|不要求真机|无需真机/.test(text))read({text});
+    if(typeof text==='string')for(const line of text.split(/\r?\n/)){
+      if(line&&!/仅白盒|只查代码|无需实测/.test(line))read({text:line});
+    }
   }
   for(const d of dispatches)if(['queued','waiting','waiting_resource','running'].includes(d.status))
     read({...d,channel:d.channel||d.scope?.channel,role:d.scenario||d.role||d.worker?.role});
   if(mobile.size>1)mobile.delete('phone');
-  return [...mobile,...need].sort();
+  return {needs:[...mobile,...need].sort(),browserExcluded};
+}
+export function requirementsFor(requirement,dispatches=[]){
+  return inferRequirements(requirement,dispatches).needs;
 }
 
 const platforms={android:'Android',ios:'iPhone',phone:'手机',mini:'微信开发者工具',web:'浏览器'};
@@ -86,7 +106,9 @@ export function readiness(needs,devices,env,config,at,taskId){
 }
 
 export function reviewNeeds(plan,additional=[]){
-  const known=new Set([...additional,...requirementsFor({...plan,intakeGaps:plan?.intakeGaps||plan?.gaps},plan?.dispatches||[])]);
+  const {needs,browserExcluded}=inferRequirements({...plan,intakeGaps:plan?.intakeGaps||plan?.gaps},plan?.dispatches||[]);
+  const suggestions=(plan?.suggestedDevices||[]).filter(id=>id!=='web'||!browserExcluded);
+  const known=new Set([...additional,...suggestions,...needs]);
   if(known.has('android')||known.has('ios'))known.delete('phone');
   return ['web','android','ios','phone','mini'].filter(id=>known.has(id));
 }

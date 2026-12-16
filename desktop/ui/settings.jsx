@@ -3,6 +3,7 @@ import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Boxes,Braces
 import {AppLogo,AppVersion,api,win,cn,useApp,Btn,Card,CardTitle,Page,Dot,Empty,Field,Toggle,Select,Tabs,Note,Provider,Spinner,CopyBtn,TextResult,LabelValue} from './core.jsx';
 import {modules,fields,groups} from '../shared/schema.mjs';
 import {SoftwareUpdates} from './updates.jsx';
+import {HealthPanel} from './diagnostics.jsx';
 import {WebAccounts} from './web-accounts.jsx';
 import {loginKeys} from '../shared/web-accounts.mjs';
 const icons={gitlab:GitFork,android:Smartphone,ios:Smartphone,web:Globe,mini:Scan,source:Code2,data:Database,service:Server,llm:Sparkles};
@@ -60,7 +61,8 @@ function Options({options,set,group,brief=false}){
     {group==='gitlab'&&<><SwitchRow title="同步团队知识库" value={options.syncNotes} onChange={syncNotes=>set({syncNotes})} desc="health-ai/qa-knowledge · 启动、提测和每 15 分钟检查更新。只在你确认后推送所选笔记。"/><div className="helper"><ShieldCheck size={14}/>内置项目会用同一令牌同步签名的团队用例和脚本。移除令牌后保留本机副本。</div></>}
     {mini&&<><button type="button" className="link" aria-expanded={custom} onClick={()=>expand(!custom)}>{custom?'收起可选设置':'自定义 IDE、工程、端口和账号'} {custom?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>
       <Note>确认小程序测试后，Pico 会用本人 GitLab 令牌核对前端，按主体和环境准备代码。缺少适配的微信开发者工具时，单独征得授权再下载。安装完成后自动检查登录、基础库和调试连接。</Note></>}
-    {group==='ios'&&<Note>Windows 需能识别 iPhone。WebView 需开启“Web 检查器”，原生操作另需已签名的 WDA。</Note>}
+      {group==='service'&&<Note>PMS 令牌仅用于已授权的项目接口。提交 PRD 链接无需填写，Codex 会使用浏览器读取正文。</Note>}
+      {group==='ios'&&<Note>Windows 需能识别 iPhone。WebView 需开启“Web 检查器”，原生操作另需已签名的 WDA。</Note>}
     {group==='source'&&<Note>仓库根目录用于 GitLab 同步与白盒执行。配置自定义目录后，请先核对已有项目也已支持该路径选项。</Note>}
   </div>;
 }
@@ -142,8 +144,6 @@ function Display({options:o,set}) {
   return <div className="settings-block">
     <div className="setting-row"><div className="grow"><strong>外观</strong></div><Tabs options={[['dark','深色'],['light','浅色'],['system','跟随系统']]} value={o.appearance} onChange={appearance=>set({appearance})}/></div>
     <div className="setting-row"><div className="grow"><strong>任务刷新间隔</strong></div><Tabs value={o.refresh} onChange={refresh=>set({refresh})} options={[3,5,10,30].map(x=>[x,x+' 秒'])}/></div>
-    <SwitchRow title="显示桌面进度" value={o.overlay} onChange={overlay=>set({overlay})} desc="悬停展开，拖动换位置，单击返回工作台。"/>
-    {o.overlay&&<div className="setting-row"><div className="grow"><strong>悬浮窗大小</strong></div><Btn small ghost onClick={()=>win('reset')}>重置位置</Btn><Tabs value={o.compact} onChange={compact=>set({compact})} options={[['normal','标准'],['small','紧凑']]}/></div>}
     <SwitchRow title="关闭窗口时保留在托盘" value={o.minimizeTray} onChange={minimizeTray=>set({minimizeTray})}/>
     <SwitchRow title="自动准备设备环境" value={o.autoSetup} onChange={autoSetup=>set({autoSetup})} desc="修复 ADB 和 go-ios，按需联网准备 Apple 设备驱动和开发者镜像。仅为已确认的手机复用签名安装包。"/>
     <SwitchRow title="界面动效" value={o.motion} onChange={motion=>set({motion})}/>
@@ -155,12 +155,9 @@ function Connections({options:o,set,setup=false}){
     <div className="connection-row"><Provider id="codex" size={22}/><div className="grow"><b>Codex</b><p>{s.env?.codex?'已检测到本机客户端':'未检测到客户端，可稍后安装或指定路径'}</p></div><button className="link" onClick={()=>act('site',{id:'codex'})}>{s.env?.codex?'使用指南':'安装指引'} <ArrowUpRight size={13}/></button></div>
     {setup?<SwitchRow title="接入项目 MCP" value={!!o.connectMcp} onChange={connectMcp=>set({connectMcp})} desc="将 pico 和 pico_gitlab 写到本项目的 .codex/config.toml。需在 Codex 中信任该目录。"/>:
       <Field label="Codex CLI 程序"><PathInput type="file" value={o.codex} label="Codex CLI 程序" onChange={codex=>set({codex})} placeholder={s.env?.codex||'选择 codex.exe'}/></Field>}
-    <SwitchRow title="连接 Pico HUD" value={o.agentHud} onChange={agentHud=>set({agentHud})} desc="通过本机 MCP 读取会话、额度与用量。可在插件设置里管理账号与授权。"/>
-    {o.agentHud&&!setup&&<Field label="Pico HUD 程序"><PathInput type="file" value={o.hudPath} onChange={hudPath=>set({hudPath})} placeholder={s.env?.bundledHud?'使用随附会话服务':s.env?.hud?'已检测到本机会话服务':'自动选择随附版本'} label="Pico HUD 程序"/></Field>}
-    {o.agentHud&&<SwitchRow title="随 Pico 启动会话服务" desc="优先连接已运行的服务，未启动时自动打开。" value={!!o.startAgent} onChange={startAgent=>set({startAgent})}/>}
   </div>;
 }
-function EnvironmentCheck({options,brief=false}) {
+function EnvironmentCheck({options,brief=false,dirty=false}) {
   const {state,notify}=useApp();
   const [detected,set]=useState(state.env),[busy,toggle]=useState(false);
   const rows=detected?.items?.filter(x=>['node','git','agent','codex'].includes(x.id)||options.enabled.includes(x.id))||[];
@@ -168,15 +165,16 @@ function EnvironmentCheck({options,brief=false}) {
   const scan=async()=>{
     toggle(true);try{set(await api('detect',options));}catch(e){notify(e.message,'coral');}finally{toggle(false);}
   };
-  return <div className={cn('checks',brief&&'brief')}><div className="row"><b>本机组件</b><span className="sub">{count} / {rows.length} 已找到</span><span className="spacer"/><Btn small ghost busy={busy} icon={RefreshCw} onClick={scan}>重新检测</Btn></div>
-    {!brief&&<p>检测程序和文件是否存在。设备授权、账号登录及业务环境需要在实际执行时核对。</p>}
+  return <>{!brief&&<HealthPanel onScan={scan} dirty={dirty}/>}
+    <div className={cn('checks',brief&&'brief')}><div className="row"><b>本机组件</b><span className="sub">{count} / {rows.length} 已找到</span><span className="spacer"/>{brief&&<Btn small ghost busy={busy} icon={RefreshCw} onClick={scan}>重新检测</Btn>}</div>
+    {!brief&&<p>下列项目只检查程序和文件是否存在，设备授权和实际操作权限在运行时确认。</p>}
     {brief?<div className="check-chips">{rows.map(x=><span key={x.name} title={x.detail}>{x.ready?<Check size={12} className="mint"/>:<CircleAlert size={12} className="amber"/>}{x.name}</span>)}</div>:
     <div className="checkrows">{rows.map(x=><div className="setting-row" key={x.name}><div className="grow"><strong>{x.name}</strong><p>{x.detail}</p></div><span className={cn('row',x.ready?'mint':'amber')}><Dot kind={x.ready?'mint':'amber'}/>{x.ready?'已找到':'待配置'}</span></div>)}</div>}
-  </div>;
+  </div></>;
 }
 function useForm(initial=false) {
   const {state,update,notify}=useApp();
-  const [o,assign]=useState(()=>({...state.defaults,...state.config,connectMcp:initial,startAgent:initial||state.config?.startAgent===true}));
+  const [o,assign]=useState(()=>({...state.defaults,...state.config,connectMcp:initial,startAgent:false}));
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[dirty,mark]=useState(false);
   useEffect(()=>{if(!initial&&state.config&&!dirty)assign({...state.config,connectMcp:false});},[state.storage?.path]);
   const set=change=>{setError('');assign(old=>({...old,...change}));mark(true);};
@@ -199,7 +197,7 @@ export function Welcome(){
   const [advanced,toggle]=useState(!!state.initError);
   const token=o.values.GITLAB_PAT;
   if(state.storage?.error&&!o.storageKey)return <div className="storage-lost"><DataLocation initial set={set}/></div>;
-  const steps=[[PackageCheck,'测试项目','内置通用项目与运行组件'],[Monitor,'桌面进度','查看任务、设备和 Agent 状态'],[BookOpen,'团队知识库','从 GitLab 同步用例和笔记']];
+  const steps=[[PackageCheck,'测试项目','内置通用项目与运行组件'],[Monitor,'Pico HUD','查看任务、设备和 Agent 状态'],[BookOpen,'团队知识库','从 GitLab 同步用例和笔记']];
   const start=()=>{
     if(o.mode==='existing'&&!o.workspace){toggle(true);setError('请选择已有项目的根目录。');return;}
     save();
@@ -218,6 +216,7 @@ export function Welcome(){
       <div className="wizard-scroll">
         {state.initError&&<Note kind="amber">{state.initError}</Note>}
         <DataLocation initial choice={o.storageChoice} set={set} disabled={busy}/>
+        <HealthPanel initial storageKey={o.storageKey}/>
         <div className="quick-team">
           <div className="intro-team-title"><div><GitFork size={19}/></div><div className="grow"><b>连接 GitLab</b><p>git.tgnsz.com</p></div><span>可选</span></div>
           <Field label="个人访问令牌" info={<button className="link accent" onClick={()=>act('site',{id:'gitlab'})}>创建令牌 <ArrowUpRight size={13}/></button>}>
@@ -227,12 +226,12 @@ export function Welcome(){
           <SwitchRow title="同步团队知识库" desc="health-ai/qa-knowledge · 上传前由你确认" value={o.syncNotes} onChange={syncNotes=>set({syncNotes})}/>
         </div>
         <button className="advanced-options" aria-expanded={advanced} onClick={()=>toggle(!advanced)}><Settings2 size={17}/><span className="grow"><b>工作区与连接</b><small>
-          {[o.mode==='bundled'?'内置项目':'已有项目',o.connectMcp&&'Codex MCP',o.agentHud&&'Pico HUD',o.overlay&&'桌面进度',o.autoSetup&&'设备自动准备'].filter(Boolean).join('  ·  ')}
+          {[o.mode==='bundled'?'内置项目':'已有项目',o.connectMcp&&'Codex MCP',o.overlay&&'Pico HUD 灵动岛',o.autoSetup&&'设备自动准备'].filter(Boolean).join('  ·  ')}
         </small></span><ChevronDown size={16} className={cn('chevron',advanced&&'turn')}/></button>
         {advanced&&<div className="quick-more">
           <Workspace options={o} set={set} initial/>
           <Connections options={o} set={set} setup/>
-          <SwitchRow title="显示桌面进度" desc="可拖动、悬停展开，隐藏后从托盘恢复。" value={o.overlay} onChange={overlay=>set({overlay})}/>
+          <SwitchRow title="显示 Pico HUD 灵动岛" desc="在桌面查看任务进度、在线设备和会话，可在 Pico HUD 中调整。" value={o.overlay} onChange={overlay=>set({overlay})}/>
           <SwitchRow title="自动准备设备环境" value={o.autoSetup} onChange={autoSetup=>set({autoSetup})} desc="修复 ADB 和 iOS 工具，按需联网准备 Apple 设备驱动和开发者镜像。"/>
           <EnvironmentCheck options={o} brief/></div>}
       </div>
@@ -258,7 +257,7 @@ export function Settings({route}){
       <div className="col"><Card className="settings-card" key={tab}><CardTitle extra={groups[tab]&&<Toggle value={enabled} title={groups[tab]} onChange={v=>set({enabled:v?[...o.enabled,tab]:o.enabled.filter(k=>k!==tab)})}/>}>{pages.find(r=>r[0]===tab)?.[1]}</CardTitle>
       {tab==='general'?<Display options={o} set={set}/>:tab==='workspace'?<><DataLocation disabled={dirty||busy}/><Workspace options={o} set={set}/></>:tab==='agent'?<>
         <Connections options={o} set={set}/><div className="setting-row"><div className="grow"><strong>项目 MCP</strong><p>{state.link?.error|| (state.link?.stale?'项目路径已变化，请在连接管理中更新':state.link?.repaired?'已备份并更新接入路径，请在 Codex 中重新载入':state.link?.linked?'当前项目已接入 pico 和 pico_gitlab':'在受信任的目录中向 Codex 提供项目工具')}</p></div><Btn small onClick={()=>open('codex',{})}>连接管理</Btn></div>
-      </>:tab==='check'?<EnvironmentCheck options={o}/>:tab==='updates'?<SoftwareUpdates dirty={dirty||busy}/>:enabled?<Options group={tab} options={o} set={set}/>:<Empty icon={icons[tab]} title="尚未启用" desc="打开开关即可编辑此模块。关闭时保留已填写的值，执行器仍可使用原项目自带配置。"><Btn small onClick={()=>set({enabled:[...o.enabled,tab]})}>启用模块</Btn></Empty>}
+      </>:tab==='check'?<EnvironmentCheck options={state.config||o} dirty={dirty}/>:tab==='updates'?<SoftwareUpdates dirty={dirty||busy}/>:enabled?<Options group={tab} options={o} set={set}/>:<Empty icon={icons[tab]} title="尚未启用" desc="打开开关即可编辑此模块。关闭时保留已填写的值，执行器仍可使用原项目自带配置。"><Btn small onClick={()=>set({enabled:[...o.enabled,tab]})}>启用模块</Btn></Empty>}
       </Card>
       {Object.hasOwn(groups,tab)&&<p className="helper"><ShieldCheck size={15}/>凭据按当前 Windows 账户加密。配置变更在保存后用于新进程。</p>}
       {state.migration&&tab==='workspace'&&<Note kind={state.migration.missing.length?'amber':'mint'}><div>

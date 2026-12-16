@@ -1,0 +1,26 @@
+.health-welcome,.health-panel{min-width:0;container-type:inline-size}
+.health-welcome{margin:0 0 14px;background:var(--card);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.health-head,.health-foot,.health-line,.health-state{display:flex;align-items:center;gap:10px;min-width:0}
+.health-welcome .health-head{padding:13px 18px;text-align:left;width:100%;color:var(--text)}
+.health-welcome .health-head:hover{background:var(--hover)}
+.health-welcome .health-head>svg{color:var(--sub)}
+.health-welcome .health-head[aria-expanded=true]>svg{transform:rotate(180deg)}
+.health-head strong{font-size:14px;font-weight:600}
+.health-symbol{display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;border-radius:10px;background:color-mix(in srgb,currentColor 10%,transparent)}
+.health-caption{font-size:12px;color:var(--sub);margin-left:12px}
+.health-body{border-top:1px solid var(--hair);padding:0 18px 13px}
+.health-panel{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);border-bottom:1px solid var(--edge);padding-bottom:18px}
+.health-line{padding:12px 0;align-items:flex-start}
+.health-line+.health-line{border-top:1px solid var(--hair)}
+.health-line>svg{margin:2px 1px 0 3px;color:var(--sub)}
+.health-line p{margin:3px 0 0;color:var(--sub);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.health-line strong{font-weight:550}
+.health-state{gap:5px;font-size:12px;flex-shrink:0;margin-top:1px}
+.health-foot{flex-wrap:wrap;gap:7px}
+.health-foot>small{font-size:12px;color:var(--sub);flex:1;min-width:125px}
+@container(max-width:470px){
+  .health-caption{display:block;margin:2px 0 0}
+  .health-line{gap:7px}
+  .health-line>svg{display:none}
+  .health-foot>small{flex-basis:100%}
+}

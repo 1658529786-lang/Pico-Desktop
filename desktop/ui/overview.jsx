@@ -72,7 +72,7 @@ export function ProviderSummary({limit=6}){
   const {state:{agent}}=useApp();
   const quotas=agent.quotas||[],credits=agent.billing||[];
   const s=agent.sessions||[];
-  const rows=agent.providers.filter(p=>p.enabled||p.detected||p.sessions);
+  const rows=agent.providers.filter(p=>p.enabled!==false&&(p.enabled||p.detected||p.sessions));
   return <div className="provider-summary">{rows.slice(0,limit).map(p=>{
     const q=quotas.find(x=>x.vendor===p.id),b=credits.find(x=>x.vendor===p.id);
     const act=s.filter(x=>x.source===p.id&&x.state==='running').length;
@@ -112,7 +112,7 @@ function FocusTask(){
   const count=t.total?t.done+' / '+t.total+' '+t.unit:'尚无可计算的进度';
   return <Card className="focus">
     <div className="card-title"><Dot kind={color} pulse={active(t)}/><h3>{pinned?'固定任务':active(t)?'当前任务':'最近任务'}</h3><span className="spacer"/>
-    <Btn small ghost icon={pinned?PinOff:Pin} title={pinned?'取消固定':'固定到桌面进度'} onClick={()=>pref({pinnedTask:pinned?'':t.id})}/></div>
+    <Btn small ghost icon={pinned?PinOff:Pin} title={pinned?'取消固定':'固定到 Pico HUD'} onClick={()=>pref({pinnedTask:pinned?'':t.id})}/></div>
     <button className="focus-body" onClick={()=>open('task',{id:t.id})}>
       <div className="grow"><h2 className="ellipsis" title={t.title}>{t.title}</h2>
       <div className="row"><Status value={t.status}/><Scope task={t} full/></div>
@@ -146,8 +146,8 @@ export function Overview(){
           <div className="amount"><b title={format(stats.data?.total)}>{short(stats.data?.total)}</b><span>tokens</span><span className="spacer"/>{stats.busy?<Spinner size={12}/>:<button className="link" onClick={()=>go('agents',{tab:'stats'})}>统计 <ArrowUpRight size={14}/></button>}</div>
           {stats.error?<Note kind="amber">{stats.error}</Note>:<StatChart data={stats.data} range={range} height={67}/>}
           <ProviderSummary limit={4}/>
-        </Card>:<Card><CardTitle>Pico HUD</CardTitle><Empty title={s.config.agentHud?(s.agent.connecting?'正在连接 Pico HUD':'Pico HUD 未连接'):'Pico HUD 未启用'} icon={Activity} desc={s.agent.message||'连接后可查看额度、会话和 Token 趋势。'}>
-          <Btn small busy={!!s.agent.connecting} icon={ArrowUpRight} onClick={()=>s.config.agentHud?act('agent.reconnect'):go('settings',{tab:'agent'})}>{s.config.agentHud?(s.agent.connecting?'连接中…':'重新连接'):'打开设置'}</Btn></Empty></Card>}
+        </Card>:<Card><CardTitle>Pico HUD</CardTitle><Empty title={s.config.agentHud?(s.agent.connecting?'正在读取会话':'本机会话暂不可用'):'Pico HUD 未启用'} icon={Activity} desc={s.agent.message||'可在 HUD 设置中开启本机会话，查看额度和用量。'}>
+          <Btn small busy={!!s.agent.connecting} icon={ArrowUpRight} onClick={()=>s.config.agentHud?act('agent.reconnect'):go('agents',{tab:'display'})}>{s.config.agentHud?(s.agent.connecting?'读取中…':'刷新会话'):'打开设置'}</Btn></Empty></Card>}
         <Card className="sessions-card"><CardTitle more="会话中心" onMore={()=>go('agents')}>近期会话</CardTitle>
           {sessions.length?<div className="session-rows">{sessions.map(row=><button key={row.id} onClick={()=>open('session',{session:row})}>
             <Provider id={row.source} size={16}/><span className="ellipsis grow" title={row.name}>{row.name}</span>{row.state==='running'&&<Dot/>}<span>{short(row.tokens)}</span></button>)}</div>:
@@ -157,44 +157,3 @@ export function Overview(){
     </div>
   </Page>;
 }
-
-export function Mini(){
-  const {state:s}=useApp(),[expanded,expand]=useState(false),[bottom,flip]=useState(false);
-  const timer=useRef(),drag=useRef(null);
-  useEffect(()=>winOn('wide',v=>{expand(v.wide);flip(v.bottom);}),[]);
-  const t=activeTask(s),work=s.jobs.find(j=>active(j)&&!j.daemon);
-  const current=work&&(!t||(!active(t)&&!s.config?.pinnedTask))?work:t;
-  const p=percent(current),color=tone(current?.status||current?.state||'running');
-  const n=s.devices.filter(d=>d.online).length,activeCount=s.tasks.filter(x=>x.status==='running').length;
-  const stat=s.agent.quotas?.find(x=>x.vendor==='codex');
-  const small=s.config?.compact==='small';
-  const show=(page='overview',id)=>win('show',{page,id});
-  const enter=()=>{clearTimeout(timer.current);if(!drag.current&&!expanded)timer.current=setTimeout(()=>win('expand',true),240);};
-  const leave=()=>{clearTimeout(timer.current);if(!drag.current)timer.current=setTimeout(()=>win('expand',false),330);};
-  const clear=()=>{if(drag.current){win('drag','end');drag.current=null;}};
-  return <div className={cn('mini-root',expanded&&'expanded',bottom&&'bottom',small&&'reduced')} onMouseEnter={enter} onMouseLeave={leave}>
-    <div className="mini-pill" onPointerDown={e=>{
-       if(e.button!==0)return; clearTimeout(timer.current);e.currentTarget.setPointerCapture(e.pointerId);drag.current={x:e.screenX,y:e.screenY,moved:false};win('drag','start');
-    }} onPointerMove={e=>{
-       if(!drag.current)return;
-       if(Math.abs(e.screenX-drag.current.x)+Math.abs(e.screenY-drag.current.y)>4)drag.current.moved=true;
-       if(drag.current.moved)win('drag','move');
-    }} onPointerUp={()=>{if(!drag.current)return;const moved=drag.current.moved;clear();if(!moved)show();}} onPointerCancel={clear} onContextMenu={e=>{e.preventDefault();show('settings');}}>
-      <AppLogo size={small?21:24}/><span className={cn('row',color)}><Ring size={small?20:24} value={p} color={color} busy={p===null&&active(current)} stroke={2.5}><ListChecks size={12}/></Ring>{p==null?(current?'待定':'空闲'):p+'%'}</span>
-      <i/><span className="blue"><Smartphone size={16}/>{s.deviceTime?n:'—'}</span>
-      <span className="violet"><Cpu size={16}/>{s.processTime?s.processes.length:'—'}</span>
-      {!small&&<><i/><span><Provider id="codex" size={17}/>{stat?.used!=null?format(stat.used)+'%':'—'}</span></>}
-    </div>
-    {expanded&&<div className="mini-panel">
-      <div className="row"><b>测试任务</b><span className="spacer"/><span className="mint">{activeCount} 执行中</span></div>
-      <button className="mini-focus" onClick={()=>current&&current===work?win('show',{page:'tasks',job:true,id:work.id}):t?show('tasks',t.id):show('intake')}>
-        <b className="ellipsis">{current?.title||current?.label||'新建提测'}</b><div className="row"><span className="ellipsis grow">{current?.step||current?.note||'暂无可显示的执行进度'}</span><span>{current?.total?current.done+' / '+current.total:''}</span></div>
-        <Bar color={color} value={p} indeterminate={p==null&&active(current)}/></button>
-      <div className="mini-stats"><button onClick={()=>show('system')}><Smartphone size={16} className="blue"/>{n} 台在线</button><button onClick={()=>show('system')}><Cpu size={16} className="violet"/>{s.processes.length} 个进程</button></div>
-      <div className="row"><b>Pico HUD</b><span className="spacer"/><span className="sub">{s.agent.online?s.agent.sessions.filter(x=>x.state==='running').length+' 活跃':'未连接'}</span></div>
-      {s.agent.online?<ProviderSummary limit={3}/>:<p>从工作台连接 Pico HUD。</p>}
-      <div className="mini-foot"><button onClick={()=>win('hide')}>隐藏悬浮窗</button><div className="spacer"/><button onClick={()=>show()}>打开工作台 <ArrowUpRight size={13}/></button></div>
-    </div>}
-  </div>;
-}
-function winOn(name,fn){return window.qa.on(name,fn);}

@@ -1,3 +1,4 @@
+import {hudOptions} from '../shared/hud-options.mjs';
 import {execFile} from 'node:child_process';
 import {existsSync, realpathSync, statSync} from 'node:fs';
 import {readFile, writeFile, mkdir, rename, stat, lstat, realpath, readdir, copyFile, unlink} from 'node:fs/promises';
@@ -66,7 +67,7 @@ export async function loadConfig(home) {
   // them in memory on load. The next regular save drops them from the file.
   delete values.HOSPITAL_HN_QA_MANAGE_INTERACTIVE;
   delete values.HOSPITAL_HN_QA_CONSUMER_INTERACTIVE;
-  return personal({...defaults,...doc.options,values},home);
+  return personal({...defaults,...doc.options,hud:hudOptions(doc.options?.hud),hudPath:'',startAgent:false,values},home);
 }
 // Preserve encrypted settings verbatim before changing any persisted paths.
 export async function backupSettings(home){
@@ -118,6 +119,9 @@ export function publicConfig(config) {
 export function normalize(input, current = null) {
   if (!input || typeof input !== 'object' || !['bundled','existing'].includes(input.mode)) throw new Error('请先选择项目。');
   const o = Object.fromEntries(Object.keys(defaults).map(k=>[k,input[k] ?? current?.[k] ?? defaults[k]]));
+  o.hud=hudOptions(o.hud,true);
+  // Legacy program paths and autostart flags are never executed.
+  o.hudPath='';o.startAgent=false;
   if(!o.values||typeof o.values!=='object'||Array.isArray(o.values))throw Error('配置字段无效。');
   if(!Array.isArray(o.enabled) || !o.enabled.every(k=>Object.hasOwn(groups,k))) throw new Error('启用模块无效。');
   if(!['qa','stage','product'].includes(o.environment) || !['light','system','dark'].includes(o.appearance) ||
@@ -164,6 +168,16 @@ export function normalize(input, current = null) {
   o.values=values;
   if(changed) o.pinnedTask='';
   return o;
+}
+// Display changes leave the DPAPI vault, project and session caches untouched.
+export async function saveDisplay(home,config,keys){
+  const file=configFile(home),doc=await readJson(file);
+  if(doc?.version!==1||!doc.options||typeof doc.vault!=='string')throw Error('个人设置已变化，请重新打开设置。');
+  for(const k of keys){
+    if(!['pinnedTask','overlay','appearance','motion','minimizeTray','compact','agentHud','hud'].includes(k))throw Error('显示选项无效。');
+    doc.options[k]=config[k];
+  }
+  await atomic(file,JSON.stringify(doc,null,2));
 }
 export async function saveConfig(home, config) {
   const options=publicConfig(config);

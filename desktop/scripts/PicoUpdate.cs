@@ -16,7 +16,7 @@ internal static class PicoUpdate {
     static void Reply(string value) { Console.Out.WriteLine(value);Console.Out.Flush(); }
     static Process Run(string file,string args,bool hidden) {
         var info=new ProcessStartInfo(file,args);
-        info.WorkingDirectory=Path.GetDirectoryName(file);
+        info.WorkingDirectory=Same(Path.GetFileName(file),"Pico.exe")?Env("HOME"):Path.GetDirectoryName(file);
         info.UseShellExecute=false;
         info.CreateNoWindow=hidden;
         if(hidden)info.WindowStyle=ProcessWindowStyle.Hidden;
@@ -56,7 +56,12 @@ internal static class PicoUpdate {
                 ready=true;
                 Reply("READY");
                 if(Console.In.ReadLine()!="INSTALL")return 14;
-                if(!current.WaitForExit(45000))return 15;
+                // INSTALL follows the durable pause and means it is now safe to
+                // finish the exact process for which we retained a handle.
+                if(!current.WaitForExit(12000)){
+                    if(!current.HasExited&&Same(current.MainModule.FileName,exe))current.Kill();
+                    if(!current.WaitForExit(5000))return 15;
+                }
                 int exitCode=-1;
                 try {
                     string args=(isolated?"/S /NOICONS ":"/PICOUPDATE ")+"/D="+root;
@@ -67,7 +72,8 @@ internal static class PicoUpdate {
                     }
                 } finally {
                     stream.Dispose();
-                    if(File.Exists(exe)){
+                    // A partial rollback must never auto-start a mixed tree.
+                    if(exitCode!=30&&File.Exists(exe)){
                         string args=isolated?"--user-data-dir=\""+boot+"\"":"";
                         // Only a local failure code and its version reach the restarted app.
                         if(exitCode!=0)args+=(isolated?" ":"")+"--pico-update-result="+v+"="+exitCode.ToString(CultureInfo.InvariantCulture);

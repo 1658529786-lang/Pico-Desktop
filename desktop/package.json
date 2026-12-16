@@ -1,9 +1,9 @@
 {
   "name": "pico-qa-desktop",
   "productName": "Pico",
-  "description": "测试工作台与桌面进度",
+  "description": "测试工作台与 Pico HUD",
   "private": true,
-  "version": "1.0.8",
+  "version": "1.1.1",
   "type": "module",
   "main": "main/index.mjs",
   "engines": {

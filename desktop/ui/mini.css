@@ -1,43 +1,51 @@
-.mini-window,.mini-window body,.mini-window #root{background:transparent!important;color-scheme:dark}
-.mini-window .mini-root{
-  --card:#1b1b1e;--layer:#27272b;--edge:#38383c;--text:#f3f3f5;--sub:#a5a5af;--muted:#8b8b96;
-  --mint:#63e5b7;--blue:#86c0ff;--violet:#b8a7fc;--amber:#f2bd74;--coral:#ff9494;
-  color:var(--text);height:100%;width:100%;padding:3px 4px;display:flex;flex-direction:column;gap:7px;align-items:center;
-}
-.mini-window .provider.chatgpt img,.mini-window .provider.copilot img{filter:brightness(0) invert(.96)!important}
-.mini-root.bottom{flex-direction:column-reverse}
-.mini-pill{
-  height:44px;width:338px;flex-shrink:0;touch-action:none;display:flex;align-items:center;justify-content:space-between;
-  gap:10px;background:#101012fa;border-radius:24px;box-shadow:0 1px 3px #0007,inset 0 1px #ffffff0d;border:1px solid #37373c;padding:0 16px;
-  cursor:grab;font-weight:600;font-size:13px;
-}
-.mini-pill:active{cursor:grabbing}
-.mini-pill>i{height:16px;width:1px;background:#36363a}
-.mini-pill>span{display:flex;align-items:center;gap:6px;flex-shrink:0}
-.mini-pill .ring{background:#ffffff07;border-radius:50%}
-.mini-pill .provider{border-radius:50%}
-.reduced .mini-pill{width:234px;padding-inline:13px;height:37px;gap:7px;font-size:12px}
-.reduced .mini-pill>span{gap:4px}
-.mini-panel{
-  display:flex;flex-direction:column;gap:10px;border-radius:16px;overflow:hidden;flex:1;max-height:330px;width:100%;background:#1a1a1dfc;
-  border:1px solid #36363c;box-shadow:0 1px 4px #0006,inset 0 1px #ffffff08;padding:14px 15px 10px;animation:pop .16s ease-out;
-}
-.mini-panel>.row{font-size:12px}
-.mini-panel>.row b{font-size:13px}
-.mini-panel p{font-size:12px}
-.mini-panel button{border-radius:8px}
-.mini-panel button:hover{background:#333337;color:white}
-.mini-panel .mini-focus{padding:9px 11px 11px;display:flex;flex-direction:column;background:#252529;gap:6px;min-height:65px;max-width:100%}
-.mini-focus b{font-size:12.5px;max-width:100%}
-.mini-focus .row{width:100%;font-size:11.5px;color:var(--sub)}
-.mini-focus .bar{margin-top:1px}
-.mini-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.mini-stats button{display:flex;align-items:center;justify-content:center;gap:8px;height:31px;font-size:12px;border:1px solid var(--edge)}
-.mini-panel .provider-summary{margin-top:-4px}
-.mini-panel .provider-line{min-height:28px;gap:9px}
-.mini-panel .provider-line .bar{width:66px}
-.mini-panel .provider-line strong{max-width:145px;font-size:12px}
-.mini-panel .provider-line .sub{font-size:11px}
-.mini-foot{margin-top:auto;display:flex;align-items:center;gap:8px;border-top:1px solid var(--edge);padding-top:6px}
-.mini-foot button{color:var(--sub);padding:3px 6px;font-size:11.5px;display:flex;align-items:center;gap:5px}
-.mini-foot button:last-child{color:var(--mint)}
+.mini-window,.mini-window body,.mini-window #root{width:100%;height:100%;background:transparent!important;overflow:hidden;min-width:0}
+.mini-window #root{padding:4px}
+.island,.hud-sample{color:#f5f6f7;background:#101114;border:1px solid #ffffff22;border-radius:36px;overflow:hidden;box-shadow:0 1px 4px #0004;isolation:isolate}
+.island{height:100%;width:100%;display:flex;flex-direction:column;user-select:none}
+.island.opened{border-radius:24px;background:linear-gradient(162deg,#1b1e21 0,#121316 45%,#151619)}
+.island.bottom{flex-direction:column-reverse}
+.island-trigger{width:100%;padding:0;display:block;flex:none;touch-action:none;cursor:pointer}
+.island-trigger:active{cursor:grabbing}
+.island-cap{display:flex;align-items:center;gap:11px;height:40px;padding:0 15px 0 10px;font-size:13px;letter-spacing:.1px;font-weight:500}
+.island-cap.slim{height:34px;padding:0 10px 0 7px;gap:7px;font-size:12px}
+.island-cap.slim .island-live{gap:6px}
+.island-cap>svg:last-child{color:#aaabb1;flex-shrink:0}
+.island-cap .spacer{flex:1;min-width:0}
+.island-cap img{display:block;flex:none;object-fit:contain}
+.island-live,.island-device,.island-wave{display:inline-flex;align-items:center;gap:8px;flex:none}
+.island-live b{font-weight:550}
+.island-device{color:#d0d1d7;border-left:1px solid #ffffff25;gap:5px;padding-left:12px;line-height:15px;font-size:12px}
+.island-live.waiting{color:#ffce86}
+.island-number{font-weight:650;color:#6ce3bc;letter-spacing:.1px}
+.island-wave{color:#a2a4ae;gap:2px;height:17px}
+.island-wave.on{color:#6ce3bc}
+.island-wave i{display:block;background:currentColor;width:2px;border-radius:4px;transform:scaleY(.65)}
+.island-wave.on i{animation:isl-wave 1.2s ease-in-out infinite}
+@keyframes isl-wave{0%,100%{transform:scaleY(.42)}50%{transform:scaleY(1)}}
+.motion-off .island-wave i{animation:none}
+.opened .island-cap{height:48px;padding:0 18px}
+.island-main{display:flex;flex-direction:column;min-height:0;padding:0 12px;flex:1}
+.island-main button{border-radius:11px;transition:background .14s;color:#e5e6eb;min-width:0}
+.island-main button:hover{background:#ffffff0e}
+.island-main button:active{background:#ffffff19}
+.island-main small,.island-main svg{color:#a8abb5}
+.island-main small{font-size:11px;white-space:nowrap}
+.island-task{display:grid;align-content:center;gap:7px;padding:10px 14px 13px;background:#ffffff0b;box-shadow:inset 0 0 0 1px #ffffff08;height:87px;margin:2px 0;text-align:left;grid-template-columns:minmax(0,1fr)}
+.island-task>div:not(.bar){width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:500}
+.island-task>div:nth-child(2){color:#b6b9c0;font-size:12px}
+.island-task strong{font-size:14px;line-height:21px;font-weight:600}
+.island-main .island-hardware,.island-quota,.island-list button,.island-main .island-section,.island-controls,.island-controls button{display:flex;align-items:center;gap:9px;padding:0 10px}
+.island-hardware{height:48px;font-size:12px}
+.island-hardware b{color:#fff;font-size:13px}
+.island-hardware i{height:12px;width:1px;background:#ffffff23;margin:0 5px}
+.island-section{height:33px;width:100%;font-size:11px;line-height:17px}
+.island-main .island-section{color:#a8abb5}
+.island-list button{height:40px;text-align:left;width:100%;gap:10px;font-size:12px}
+.island-list button>span.ellipsis{flex:1}
+.island-empty{height:100%;display:grid;place-items:center;font-size:12px;color:#999ba6}
+.island-quota{height:46px;font-size:12px}
+.island-controls{flex:1;min-height:38px;border-top:1px solid #ffffff12;padding:0 0 2px;gap:2px}
+.island-controls button{height:30px;gap:5px;font-size:12px;color:#a8abb5}
+.island-controls button:hover{color:#fff}
+.island.bottom .island-controls{border-top:0}
+.island.bottom .island-main{padding-top:4px}

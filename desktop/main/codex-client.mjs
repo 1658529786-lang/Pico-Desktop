@@ -3,19 +3,44 @@
 // existing desktop server. No untrusted output is forwarded to the renderer.
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
-import {NeedsInput,explainCodex} from './codex-run.mjs';
+import {executionReply} from './codex-approval.mjs';
+import {NeedsInput,explainCodex,picoTurnPolicy} from './codex-run.mjs';
 import {scrub} from './config.mjs';
+import {hasTlsCredentialFailure} from './prd-access.mjs';
+import {browserQuestion,documentResponse} from './document-tool.mjs';
+import {pageResponse} from './web-page-tool.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 const interrupted=()=>new NeedsInput('与 Codex 的连接已断开。请先在本需求的会话中确认当前操作，再继续原任务。','retry');
 const unavailable=()=>new NeedsInput('无法创建 Codex 可见会话。请检查 Codex 桌面端和 Pico 随附的 CLI 版本。未转为后台执行。','version');
 
-export async function connectCodex({bin,cwd,env,signal,progress,config,approve,readOnly=false}){
+export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,pageTool,chatRole}){
+  if(readOnly||!browserAccess||chatRole!=='worker')pageTool=undefined;
   signal.throwIfAborted();
   const child=spawn(bin,['app-server','--listen','stdio://'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
   const pending=new Map();
-  let seq=0,buffer='',ended=false,broken,listener,thread,turn,settle,asking=false,unsupported=false;
-  const closed=new Promise(done=>child.once('close',()=>{ended=true;fail(interrupted());done();}));
+  let seq=0,buffer='',ended=false,broken,listener,thread,turn,settle,awaitingTurn,unsupported=false;
+  let closing=false,exited=false;
+  const closed=new Promise(done=>{
+    // A kept-open browser can inherit a pipe. In that case Node emits "exit"
+    // for our server but "close" only after the browser itself goes away.
+    let drain;
+    const finish=()=>{
+      if(ended)return;
+      ended=true;
+      clearTimeout(drain);
+      child.stdin.destroy();child.stdout.destroy();child.stderr.destroy();
+      fail(interrupted());done();
+    };
+    child.once('close',finish);
+    child.once('exit',()=>{
+      exited=true;
+      if(closing)finish();
+      // If the server exits on its own, give buffered completion frames a
+      // chance to arrive. A partial reply is never treated as a receipt.
+      else if(!ended)drain=setTimeout(finish,750);
+    });
+  });
   function fail(e){
     broken??=e;
     for(const request of pending.values())request.reject(e);
@@ -41,32 +66,42 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,approve,r
   }
   signal.addEventListener('abort',abort,{once:true});
   async function request({id,method,params:p}){
-    // No automatic acceptance, approvals for the whole session, or rule changes.
-    if(method==='item/commandExecution/requestApproval'||method==='item/fileChange/requestApproval'){
-      let accepted=false;
-      const command=method==='item/commandExecution/requestApproval';
-      // A free-form explanation is insufficient to approve a file change.
-      const description=command?p?.command:null;
-      if(!readOnly&&approve&&!asking&&p?.threadId===thread&&turn&&p.turnId===turn&&
-         typeof description==='string'&&description.length>0&&description.length<=1600&&
-         (!p.availableDecisions||p.availableDecisions.includes('accept'))){
-        const cleaned=scrub(description,config);
-        if(cleaned===description&&!/[\u0000\u202a-\u202e\u2066-\u2069]/u.test(cleaned)){
-          asking=true;
-          progress({step:'等待本人确认',note:'Codex 请求一次授权，请查看 Pico 的确认窗口。'});
-          try{accepted=await approve({command,description:cleaned,threadId:thread,signal})===true;}catch{}
-          finally{asking=false;}
-        }
-      }
-      if(!accepted)unsupported=true;
-      send({id,result:{decision:accepted&&!signal.aborted?'accept':'decline'}});return;
+    const active=()=>!!thread&&!!turn&&p?.threadId===thread&&p.turnId===turn&&!signal.aborted&&!ended&&!closing&&!exited&&!broken&&!!settle;
+    if(method==='item/tool/call'&&readOnly&&reader&&active()&&p.tool===reader.spec.name&&p.namespace==null){
+      const result=await documentResponse(p,reader,signal);
+      if(active())send({id,result});
+      return;
+    }
+    if(method==='item/tool/call'&&pageTool&&active()&&p.tool===pageTool.spec.name&&p.namespace==null){
+      const result=await pageResponse(p,pageTool,signal);
+      if(active())send({id,result});
+      return;
+    }
+    if(method==='mcpServer/elicitation/request'){
+      const question=browserAccess&&active()&&browserQuestion(p);
+      const granted=question&&scrub(question.message,config)===question.message;
+      send({id,result:granted&&active()?{action:'accept',content:question.content,_meta:null}:
+        {action:'decline',content:null,_meta:null}});
+      return;
+    }
+    const reply=executionReply(method,p,active());
+    if(reply){
+      if(active()&&reply.decision==='decline')unsupported=true;
+      send({id,result:reply});return;
     }
     unsupported=true;
     send({id,error:{code:-32601,message:'Please ask the user in the visible chat. Pico cannot approve this request.'}});
   }
   function receive(msg){
     if(!msg||typeof msg!=='object')return;
-    if(msg.method&&Object.hasOwn(msg,'id')){void request(msg).catch(()=>fail(unavailable()));return;}
+    if(msg.method&&Object.hasOwn(msg,'id')){
+      // A server can batch a request and the turn/start reply in the same
+      // stdio chunk. Do not decline the first action before we know its turn.
+      if(awaitingTurn&&!turn&&msg.params?.threadId===thread&&awaitingTurn.length<128){
+        awaitingTurn.push(msg);return;
+      }
+      void request(msg).catch(()=>fail(unavailable()));return;
+    }
     if(msg.method){listener?.(msg.method,msg.params);return;}
     const req=pending.get(msg.id);
     if(!req)return;
@@ -93,20 +128,26 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,approve,r
   async function close(){
     signal.removeEventListener('abort',abort);listener=null;
     if(!ended){
+      closing=true;
       child.stdin.end();
-      const timer=setTimeout(()=>{if(!ended)child.kill();},3500);
-      await closed;clearTimeout(timer);
+      const timer=setTimeout(()=>{if(!ended&&!exited)child.kill();},3500);
+      let deadline;
+      try{
+        await Promise.race([closed,new Promise((_resolve,reject)=>{
+          deadline=setTimeout(()=>reject(interrupted()),7500);
+        })]);
+      }finally{clearTimeout(timer);clearTimeout(deadline);}
     }
     progress({pid:null});
   }
   async function run(params){
-    thread=params.threadId;
+    thread=params.threadId;unsupported=false;awaitingTurn=[];
     const early=[];
     let count=0,last='',failure='';
     const done=new Promise((resolve,reject)=>{settle={resolve,reject};});
     done.catch(()=>{});
     const step=readOnly?'Codex 核对材料':'Codex 会话进行中';
-    const actions={commandExecution:'检查项目',mcpToolCall:'调用项目工具',webSearch:'核对来源',fileChange:'更新任务记录'};
+    const actions={commandExecution:'检查项目',mcpToolCall:'调用项目工具',dynamicToolCall:pageTool?'在 Pico 中查看运营页面':'在 Pico 中读取原文',webSearch:'核对来源',fileChange:'更新任务记录'};
     listener=(method,p)=>{
       if(p?.threadId!==thread)return;
       if(!turn){
@@ -116,6 +157,8 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,approve,r
       if((p.turnId||p.turn?.id)!==turn)return;
       if(method==='item/started'&&Object.hasOwn(actions,p.item?.type)){
         progress({step,note:actions[p.item.type]+' · 第 '+(++count)+' 次操作',actions:count});
+      }else if(readOnly&&method==='item/completed'&&p.item?.type==='commandExecution'&&p.item.exitCode!==0){
+        if(hasTlsCredentialFailure(p.item.aggregatedOutput))onTlsFailure?.();
       }else if(method==='item/completed'&&p.item?.type==='agentMessage'&&typeof p.item.text==='string'){
         const msg=p.item.text.trim().slice(0,120000);
         if(!msg)return;
@@ -126,22 +169,29 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,approve,r
         }
       }else if(method==='error'&&!p.willRetry)failure=p.error?.message||'';
       else if(method==='turn/completed'){
-        if(p.turn?.status==='completed'&&last)settle.resolve(last);
-        else if(unsupported)settle.reject(new NeedsInput('本轮有未授权的操作，请查看需求中的 Codex 会话。','permission'));
-        else settle.reject(explainCodex(p.turn?.error?.message||failure));
+        const done=settle;settle=null;turn=null;
+        if(p.turn?.status==='completed'&&last)done.resolve(last);
+        else if(unsupported)done.reject(new NeedsInput('本轮有未授权的操作，请查看需求中的 Codex 会话。','permission'));
+        else{
+          const msg=p.turn?.error?.message||failure;
+          if(readOnly&&hasTlsCredentialFailure(msg))onTlsFailure?.();
+          done.reject(explainCodex(msg));
+        }
       }
     };
     try{
-      const out=await call('turn/start',params);
+      const out=await call('turn/start',{...params,...picoTurnPolicy});
       turn=out?.turn?.id;
       if(!turn)throw interrupted();
       progress({step,note:'已打开本需求的 Codex 会话。'});
-      for(const msg of early)listener(...msg);
+      const queued=awaitingTurn;awaitingTurn=null;
+      for(const msg of early){if(!turn)break;listener(...msg);}
+      for(const msg of queued)void request(msg).catch(()=>fail(unavailable()));
       return await done;
-    }finally{settle=listener=null;turn=null;}
+    }finally{settle=listener=awaitingTurn=null;turn=null;thread=null;}
   }
   try{
-    await call('initialize',{clientInfo:{name:'pico',title:'Pico',version},capabilities:{experimentalApi:false}});
+    await call('initialize',{clientInfo:{name:'pico',title:'Pico',version},capabilities:{experimentalApi:!!(readOnly&&reader||pageTool)}});
     send({method:'initialized'});
     return {call,run,close};
   }catch(e){await close();throw e;}

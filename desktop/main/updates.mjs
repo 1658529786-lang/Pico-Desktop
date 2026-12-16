@@ -21,15 +21,19 @@ const recovery=new Map([
   [20,'更新文件校验未通过，请重新检查更新。'],
   [21,'安装位置无法核对，请检查安装目录或使用完整包修复。'],
   [23,'当前运行组件无法通过校验，请使用完整包修复。'],
-  [24,'安装文件仍被占用。请保存工作，等相关进程退出后重新检查。'],
+  [24,'已尝试释放 Pico 组件，仍有文件被占用。已保留原版本和任务进度。'],
   [25,'磁盘空间不足，请清理空间后重新检查。'],
-  [26,'更新文件下载中断，请检查网络和代理后重新检查。']
+  [26,'更新文件下载中断，请检查网络和代理后重新检查。'],
+  [27,'Windows 拒绝修改安装目录，请核对当前用户的写入权限。'],
+  [28,'另一项安装正在进行，完成后将自动释放。'],
+  [29,'提测或设备尚未安全暂停，请在任务中心查看进度。'],
+  [30,'安装回滚未完成，已保留新旧目录，请联系维护人员。']
 ]);
 function resultCode(arg,version){
   const prefix='--pico-update-result='+version+'=';
   if(typeof arg!=='string'||!arg.startsWith(prefix))return -1;
   const value=arg.slice(prefix.length);
-  return /^2[0-6]$/.test(value)&&recovery.has(Number(value))?Number(value):-1;
+  return /^(?:2\d|30)$/.test(value)&&recovery.has(Number(value))?Number(value):-1;
 }
 
 export class Updates {

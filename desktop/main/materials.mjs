@@ -6,6 +6,7 @@ import {mkdir,realpath,lstat,writeFile,readFile,copyFile} from 'node:fs/promises
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {inside,systemEnv,runtimePaths} from './config.mjs';
+import {documentLinks,hasCredentials} from '../shared/prd-links.mjs';
 const run=promisify(execFile);
 const max=64*1024**2;
 const suffixes=new Set('txt md markdown csv tsv json yaml yml html htm xml log rst adoc tex org sql ini toml rtf doc docx docm xls xlsx xlsm ppt pps pptx pptm ppsx pdf odt ods odp xmind eml jpg jpeg png gif bmp tiff tif webp'.split(' '));
@@ -55,8 +56,8 @@ export async function localFolder(workspace,...parts){
   return dir;
 }
 function checkLinks(text){
-  const links=[...text.matchAll(/https?:\/\/[^\s<>"\x60，。；]+/gi)].map(m=>m[0]);
-  if(links.some(url=>{try{const u=new URL(url);return !!(u.username||u.password)||[...u.searchParams.keys()].some(k=>/token|password|secret|signature|api.?key/i.test(k));}catch{return true;}}))
+  const links=documentLinks(text);
+  if(links.some(url=>{try{return hasCredentials(new URL(url));}catch{return true;}}))
     throw Error('请使用不含凭据的需求链接，或直接上传文档。');
   return links;
 }

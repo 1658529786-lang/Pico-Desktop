@@ -31,11 +31,6 @@ const node=join(cache,'node-v24.24.0-win-x64');
 if(!existsSync(join(node,'node.exe')))extract(nodeZip,cache);
 for(const file of ['node.exe','LICENSE'])copy(join(node,file),join(rt,'node',file));
 verify(join(rt,'node','node.exe'),'48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e');
-const hudZip=locked('Agent-HUD-0.6.6-windows-x86_64-unsigned-setup.exe','81563a342baea2436ce7dc35df6a0283b299fdb6d529012149df9f7ade96c97f',join(homedir(),'Downloads','Agent-HUD-0.6.6-windows-x86_64-unsigned-setup.exe'));
-const hud=join(rt,'Agent HUD');
-extract(hudZip,hud,['Agent HUD.exe','agent-hud-engine.exe','agent-hud-mcp.exe']);
-const files={'LICENSE':'agenthud-license.txt','docs/third-party.md':'third-party.md','src/packages/hud/src/assets/THIRD_PARTY_NOTICES.txt':'THIRD_PARTY_NOTICES.txt','src/packages/hud/src/assets/LobeIcons-LICENSE.txt':'LobeIcons-LICENSE.txt'};
-for(const [f,n] of Object.entries(files))copy(from(join(cache,'hud-src',f),join(cache,n),vendorPath(n)),join(hud,n));
 console.log('Git 与移动端工具');
 component('git',locked('mingit.zip','e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'));
 component('ios',locked('go-ios-win.zip','939c6bcaafed183a92afb9f79cc11b1f935fa6389bfc94d3902e3f52c4dff3fe',process.env.QAH_GO_IOS_ZIP));
@@ -70,10 +65,10 @@ for(const name of ['playwright','playwright-core'])bulk(join(desktop,'node_modul
 for(const name of ['node/node.exe','git/cmd/git.exe','android/platform-tools/adb.exe','ios/ios.exe','jdk/bin/javac.exe',
   'jdk8/bin/javac.exe','maven/bin/mvn.cmd','node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js',
   'node_modules/appium-mcp/dist/index.js','node_modules/appium-xcuitest-driver/scripts/tunnel-creation.mjs',
-  'node_modules/playwright/index.js','Agent HUD/Agent HUD.exe','Agent HUD/agent-hud-mcp.exe','Agent HUD/agent-hud-engine.exe']) {
+  'node_modules/playwright/index.js']) {
   if(!existsSync(join(rt,name))) throw new Error('缺少组件 '+name);
 }
-const notices=[['Agent HUD','0.6.6','Apache-2.0','https://github.com/jazzenchen/agent-hud-open/tree/v0.6.6'],
+const notices=[['Provider artwork from Agent HUD','0.6.6','Apache-2.0','https://github.com/jazzenchen/agent-hud-open/tree/v0.6.6'],
  ['Electron','45.7.0','MIT, Chromium notices','https://github.com/electron/electron/releases/tag/v45.7.0'],
  ['Node.js','24.24.0','MIT and included notices','https://nodejs.org/dist/v24.24.0/'],
  ['git-for-windows','2.56.1.windows.2','GPL-2.0','https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2'],
@@ -98,7 +93,7 @@ for(const l of readFileSync(join(desktop,'runtime/requirements.lock'),'utf8').tr
   notices.push([n,v,'See Lib/site-packages','https://pypi.org/project/'+n+'/'+v]);
 }
 writeFileSync(join(rt,'THIRD-PARTY.txt'),['Pico bundled dependencies. Original license notices are preserved beside their components.',
- 'Agent HUD Windows binaries are unmodified. The UI connects through its official local MCP. See Agent HUD/ for full notices.',
+ 'Provider artwork attribution and licenses are in resources/app/assets/providers/.',
  'Upstream sources and versions are listed below. Python and Java archives include their own licenses.','',...notices.map(row=>row.join('\t'))].join('\r\n'));
 console.log(run(py,['-I','-B','-c','import openpyxl,pymysql,pypdf,PIL,reportlab,pytest,pymobiledevice3,minium; import platform; print(platform.python_version(), pytest.__version__)']));
 console.log(run(join(rt,'node/node.exe'),['-e','console.log(process.version, require("playwright/package.json").version); require("node:sqlite")'],{cwd:rt}));

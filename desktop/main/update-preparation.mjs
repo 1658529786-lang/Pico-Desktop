@@ -52,8 +52,8 @@ export async function prepareForUpdate({jobs,check,progress,disconnect,waitTask=
     }
   }
   if(jobs.active.length)throw Error('出现新的本地操作，请稍后重试。');
-  progress('正在断开本机 HUD 连接');
-  await within(disconnect(),15000,'会话服务尚未释放连接，请稍后重试。');
+  progress('正在释放 Pico 组件');
+  await within(disconnect(),15000,'Pico 组件仍在退出，请稍后重试。');
   await check(live.managed,true);
   progress('正在交接更新程序');
 }

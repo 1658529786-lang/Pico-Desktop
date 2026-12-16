@@ -40,6 +40,12 @@ export function list(limit=30){
   return {total:tasks.length,tasks:tasks.slice(0,Number.isSafeInteger(limit)?Math.min(100,Math.max(1,limit)):30)};
 }
 function material(body){
+  if(body.source){
+    const u=URL.parse(body.source.reference);
+    if(body.path||body.text!==undefined||body.source.kind!=='link'||!u||!['https:','http:'].includes(u.protocol)||
+       u.username||u.password||body.source.reference.length>4096)throw Error('需求链接无效，请重新提交原文。');
+    return body.source.text?.trim();
+  }
   if(!body.path)return body.text?.trim();
   const file=resolve(body.path),inbox=folder('outputs','prd-inbox'),sub=relative(inbox,file);
   if(!sub||sub.startsWith('..'+sep)||isAbsolute(sub)||relative(file,fs.realpathSync.native(file))!==''||!fs.lstatSync(file).isFile())throw Error('请选择项目材料中的附件。');
@@ -61,13 +67,13 @@ export function intake(body){
   if(!text||text.length>262144)throw Error('请提供内容完整、长度不超过 26 万字的原文。');
   const scope={subject:String(body.scope?.subject||'').slice(0,60),environment:body.scope?.environment||'qa'};
   if(!['qa','stage','product'].includes(scope.environment))throw Error('环境无效。');
-  const taskId='chat-prd-'+digest(JSON.stringify({text,scope,cycle:body.cycleId||''}));
+  const taskId='chat-prd-'+digest(JSON.stringify({text,scope,link:body.source?.reference,cycle:body.cycleId||''}));
   const file=pathFor(taskId,'requirement.json');
   if(fs.existsSync(file))return {...plan(taskId),created:false};
   const title=String(body.title||text.split(/\r?\n/)[0].replace(/^#+\s*/,'' )).slice(0,120);
   const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
   const criteria=(lines.length>160?[text]:lines).map((line,i)=>({id:'item-'+(i+1),criterionId:'item-'+(i+1),text:line,verification:'pending'}));
-  const doc={taskId,title,source:{text},scope,picoStarter:1,createdAt:new Date().toISOString(),criteria};
+  const doc={taskId,title,source:body.source?{kind:'link',reference:body.source.reference,text}:{text},scope,picoStarter:1,createdAt:new Date().toISOString(),criteria};
   fs.writeFileSync(file,JSON.stringify(doc,null,2),{flag:'wx',flush:true});
   return {...plan(taskId),created:true};
 }

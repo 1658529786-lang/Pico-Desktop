@@ -1,3 +1,4 @@
+import {hudDefaults} from './hud-options.mjs';
 // This is the only editable environment surface. No executable options (NODE_OPTIONS, etc.).
 import {loginFields} from './web-accounts.mjs';
 export const modules = [
@@ -98,7 +99,7 @@ export const spec = new Map(Object.entries(fields).flatMap(([group, rows]) => ro
 export const channels = { app:'App', miniapp:'小程序', h5:'H5', web:'运营 Web', api:'接口', source:'源码' };
 export const defaults = {
   workspace:'', mode:'bundled', subject:'', environment:'qa', enabled:['gitlab','android','ios','web','data'],
-  values:{}, projectMcp:null, codex:'', hudPath:'', agentHud:true, startAgent:false, overlay:true, minimizeTray:true, autoSetup:true, syncNotes:true,
+  values:{}, projectMcp:null, codex:'', hudPath:'', agentHud:true, startAgent:false, hud:hudDefaults, overlay:true, minimizeTray:true, autoSetup:true, syncNotes:true,
   refresh:5, port:18765, appearance:'dark', motion:true, pinnedTask:'', compact:'normal',
 };
 export const statusLabels = { running:'进行中', queued:'排队中', waiting:'等待资源', starting:'启动中', idle:'待执行',

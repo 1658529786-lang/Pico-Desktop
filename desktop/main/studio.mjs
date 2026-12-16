@@ -1,19 +1,20 @@
 import {app,BrowserWindow,dialog,clipboard,shell} from 'electron';
+import {checkEnvironment} from './environment-check.mjs';
+import {openSubmittedDocument} from './document-window.mjs';
 import {linkFor as threadUrl} from './agents.mjs';
 import {existsSync,readFileSync} from 'node:fs';
 import {join,relative,resolve,dirname,basename,extname} from 'node:path';
 import {realpath,readFile,lstat,readdir,mkdir} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
-import {spawn} from 'node:child_process';
 import {defaults,isId,spec,iosPort} from '../shared/schema.mjs';
-import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,normalize,scrub,provision,validateProject,inside,publicConfig,executionEnv,runtimePaths} from './config.mjs';
-import {devices,ProcessMonitor,detect,mask,listening,hudHostAge} from './system.mjs';
+import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,saveDisplay,normalize,scrub,provision,validateProject,inside,publicConfig,executionEnv,runtimePaths} from './config.mjs';
+import {devices,ProcessMonitor,detect,mask,listening} from './system.mjs';
 import {ProjectReader,prioritize} from './tasks.mjs';
 import {personalTask} from './case-resume.mjs';
 import {TaskShelf,working} from './task-shelf.mjs';
 import {prepareMini} from './mini-setup.mjs';
 import {Jobs,services} from './jobs.mjs';
-import {AgentHud,connectHudService,hudIssue} from './agents.mjs';
+import {AgentHud} from './agents.mjs';
 import {Hardware,validateWda} from './hardware.mjs';
 import {readiness,readLocks,reviewNeeds,reviewRows} from './readiness.mjs';
 import {Updates} from './updates.mjs';
@@ -147,15 +148,20 @@ export class Studio {
     }finally{this.saving=false;}
   }
   async preference(change) {
-    const only=['pinnedTask','overlay','appearance','motion','minimizeTray','compact'];
+    const only=['pinnedTask','overlay','appearance','motion','minimizeTray','compact','agentHud','hud'];
     if(!this.config||Object.keys(change).some(k=>!only.includes(k)))throw new Error('显示选项无效。');
     if(this.saving||this.checking)throw new Error('正在保存设置或检查接入。');
     this.saving=true;
     try {
+      const prev=this.config.hud;
       const next=normalize({...this.config,...change},this.config);
-      await saveConfig(this.home,next);
+      await saveDisplay(this.home,next,Object.keys(change));
       Object.assign(this.config,next);
       this.pub=publicConfig(next);
+      if('agentHud' in change||prev.projectOnly!==next.hud.projectOnly||String(prev.hiddenSources)!==String(next.hud.hiddenSources)){
+        this.data.agent=emptyData().agent;
+        await this.resetHud();
+      }
       this.settings();this.notify();return this.pub;
     }finally{this.saving=false;}
   }
@@ -182,7 +188,7 @@ export class Studio {
       deferred:false,verified:false,conflicts:0,files:0,commit:meta?.team?.commit||''};
     this.team=new TeamLibrary({home:this.home,config:c,git:this.env.git,change:()=>{if(this.generation===g)this.notify();}});
     const team=this.team;
-    this.hud=new AgentHud(this.rt,this.env.hud);
+    this.hud=this.createHud();
     if(!same)this.jobs=new Jobs({rt:this.rt,config:c,change:done=>{
       this.notify();
       if(done?.type==='run'&&!this.installing&&!this.moving){void this.readTasks(true);return;}
@@ -217,10 +223,7 @@ export class Studio {
     loop(c.refresh*1000,()=>this.readTasks());
     loop(4000,()=>this.readDevices());
     loop(Math.max(9000,c.refresh*1000),()=>this.readProcesses());
-    if(c.agentHud){
-      if(c.startAgent)void this.reconnectHud();
-      loop(Math.max(8500,c.refresh*1000),()=>this.readHud());
-    }
+    loop(Math.max(8500,c.refresh*1000),()=>this.readHud());
     if(this.projectStatus.enabled)loop(15*60000,()=>this.pullProject());
     if(team.enabled){
       loop(15*60000,()=>this.syncTeam(true));
@@ -299,7 +302,23 @@ export class Studio {
     }finally{clearTimeout(timer);}
   }
   clearTimers(){for(const t of this.timers)clearTimeout(t);this.timers=[];}
-  async close(){++this.generation;this.updates.close();this.clearTimers();this.hardware?.close();this.team?.close();clearTimeout(this.plug);await this.hud?.close();}
+  async close(){++this.generation;this.updates.close();this.clearTimers();this.hardware?.close();this.team?.close();clearTimeout(this.plug);await Promise.allSettled([this.stopChecks(),this.hud?.close()]);}
+  async stopChecks(){
+    this.localCheck?.control.abort();
+    await Promise.allSettled([this.localCheck?.pending]);
+  }
+  async diagnose(storageKey){
+    const config=this.config||{...defaults,workspace:this.bundled};
+    const home=storageKey&&!this.config?dirname(this.takeLocation(storageKey).path):this.home;
+    const previous=this.localCheck;
+    if(previous&&previous.home===home&&previous.config===this.config)return previous.pending;
+    previous?.control.abort();
+    const control=new AbortController();
+    const pending=checkEnvironment({home,config,rt:this.rt,codex:this.env.codex,signal:control.signal});
+    this.localCheck={control,pending,home,config:this.config};
+    try{return await pending;}
+    finally{if(this.localCheck?.control===control)this.localCheck=null;}
+  }
   async readTasks(force=false) {
     if(!this.reader)return;
     if(this.tasksPending) {
@@ -385,36 +404,28 @@ export class Studio {
     this.data.agent=s;
   }
   async readHud() {
-    if(!this.config?.agentHud||this.hudPending||this.installing)return;
-    const hud=this.hud,g=this.generation;
-    const s=await hud.snapshot();
-    if(this.hud!==hud||this.generation!==g||this.installing)return;
-    // Preserve the last actionable diagnosis until the service changes state.
-    if(s.reason==='offline'&&['stopped','launch'].includes(this.data.agent.reason))return;
-    this.setHud(hud,s);
-  }
-  reconnectHud() {
+    if(!this.config?.agentHud||this.installing||!this.hud)return;
     if(this.hudPending)return this.hudPending;
-    const previous=this.hud,g=this.generation;
-    const hud=this.hud=new AgentHud(this.rt,this.env.hud);
-    const current=()=>this.hud===hud&&g===this.generation&&!this.installing;
-    const progress=message=>{
-      if(!current())return;
-      this.data.agent={...emptyData().agent,connecting:true,message};this.notify();
-    };
-    const attempt=(async()=>{
-      progress('正在重建本机连接…');
-      await previous?.close();
-      if(!current())return false;
-      const state=await connectHudService({progress,current,snapshot:()=>hud.snapshot(),
-        hostAge:()=>hudHostAge(hud.bin),launch:()=>this.openAgent(true)}).catch(e=>hudIssue(e));
-      if(!current())return false;
-      this.setHud(hud,state);
-      this.notify();
-      return state.online;
-    })().finally(()=>{if(this.hudPending===attempt)this.hudPending=null;});
-    this.hudPending=attempt;
-    return attempt;
+    const hud=this.hud,g=this.generation;
+    const request=this.hudPending=hud.snapshot().then(s=>{
+      if(this.hud===hud&&this.generation===g&&!this.installing)this.setHud(hud,s);
+    }).finally(()=>{if(this.hudPending===request)this.hudPending=null;});
+    return request;
+  }
+  createHud(){
+    return new AgentHud({sid:()=>this.proc.hostSid,context:()=>({
+      config:this.config,tasks:this.data.tasks,jobs:this.jobs?.list()||[]
+    })});
+  }
+  async resetHud(){
+    const previous=this.hud;
+    this.hud=this.createHud();this.hudPending=null;
+    await previous?.close();
+    await this.readHud();
+  }
+  async reconnectHud(){
+    await this.resetHud();
+    this.notify();return this.data.agent;
   }
   snapshot() {
     const data=this.data;
@@ -455,10 +466,13 @@ export class Studio {
       migration:this.migration,modified:this.changed,projectStatus:this.projectStatus,team:this.team?.snapshot(),root:this.config?reposRoot(this.config):'',...data,tasks,trash:split.trash,taskError:this.shelf?.error,advisory:this.lastHint,jobs};
   }
   notify() {if(this.env)this.emit(this.snapshot());}
-  async openThread(id){
+  threadLink(id){
     const link=threadUrl({source:'codex',id});
     if(!link||!app.getApplicationNameForProtocol('codex://'))throw Error('未找到 Codex 桌面端。请先安装并登录。');
-    await shell.openExternal(link);
+    return link;
+  }
+  async openThread(id){
+    await shell.openExternal(this.threadLink(id));
   }
   async confirm(title,message,detail,yes='继续') {
     const {response}=await dialog.showMessageBox(this.win(),{type:'question',title:'Pico · '+title,message,
@@ -548,14 +562,6 @@ export class Studio {
     if(!attachment)return path;
     const id=randomUUID();this.attachments.set(id,path);
     return {id,name:basename(path),xlsx:extname(path).toLowerCase()==='.xlsx'};
-  }
-  async openAgent(background=false) {
-    if(!this.env.hud)throw new Error('找不到 Pico HUD 程序。');
-    const child=spawn(this.env.hud,[],{cwd:dirname(this.env.hud),detached:true,windowsHide:background,stdio:'ignore'});
-    await new Promise((ok,fail)=>child.once('spawn',ok).once('error',()=>fail(new Error('未能启动 Pico HUD。'))));
-    child.unref();
-    if(!background)setTimeout(()=>{if(this.hud)this.readHud().then(()=>this.notify()).catch(()=>{});},1800);
-    return '已启动会话服务，可在系统托盘管理插件和来源。';
   }
   async manageTask(action,{id,jobId}={}) {
     if(this.editingTask||this.saving||this.installing||this.moving)throw Error('正在处理任务或切换工作区，请稍后再试。');
@@ -684,15 +690,15 @@ export class Studio {
       // A resumed task keeps its own context. Only a fresh intake seeks a newer project.
       const workflow=id?null:await this.prepareWorkflow(c);
       return this.jobs.prd({body,id,draftId,shelf:this.shelf,files,workflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
-        openThread:async threadId=>{
+        checkThread:threadId=>{
           if(this.config!==c)throw Error('项目已切换。');
-          return this.openThread(threadId);
+          // The app server has already persisted and grouped the chat. Only
+          // the user's explicit "在 Codex 中打开" command may activate a window.
+          this.threadLink(threadId);
         },
-        approveCodex:async({description,command,threadId,signal})=>{
-          if(this.config!==c||signal.aborted)return false;
-          await this.confirm('Codex 授权',command?'允许本次命令在沙箱外执行？':'允许本次文件变更？',
-            description+'\n\n项目 '+c.workspace+'\n会话 '+threadId,'仅允许一次');
-          return !signal.aborted&&this.config===c;
+        openDocument:(doc,signal,progress)=>{
+          if(this.config!==c)throw Error('项目已切换。');
+          return openSubmittedDocument(doc,signal,progress);
         },
         sync:()=>this.beforeAnalysis(),
         prepareMini:async request=>prepareMini({...request,refresh:async()=>{
@@ -788,10 +794,22 @@ export class Studio {
     const actions=[next.pauseCount&&'暂停 '+next.pauseCount+' 个提测',next.stopCount&&'关闭 '+next.stopCount+' 个本地服务'].filter(Boolean);
     await this.confirm('软件更新','重启并安装 Pico '+next.available+'？',
       (actions.length?'Pico 会'+actions.join('、')+'。已领取的派单会先结束。':'')+
-      '更新将断开本机 HUD 连接，重启后可在任务中心继续已暂停的提测。设置、附件和报告会保留。','重启更新');
+      'Pico 会释放安装文件并关闭自己的运行组件。重启后可在任务中心继续已暂停的提测。设置、附件和报告会保留。','重启更新');
     if(this.installing||this.config!==config||this.jobs!==jobs||jobs.active.some(j=>!initial.includes(j))||
       this.updates.snapshot().available!==next.available)throw Error('更新或任务状态已变化，请重新确认。');
+    return this.drainForInstall();
+  }
+  // A verified full installer and a manual delta use the same durable pause as
+  // the in-app update. The marker contains no command or configurable path.
+  async drainForInstall(acknowledge){
+    if(this.installing||this.updateBlocker())throw Error('正在保存操作或尚有其他测试在运行。');
+    const config=this.config,jobs=this.jobs;
+    if(!config||!jobs){
+      if(!acknowledge?.())throw Error('更新交接已取消。');
+      this.installing=true;this.exitToInstall();return true;
+    }
     this.installing=true;jobs.draining=true;
+    await this.stopChecks();
     clearTimeout(this.plug);this.prepareError='';
     const progress=step=>{this.updateStep=step;this.notify();};
     const check=async(managed,final)=>{
@@ -806,11 +824,17 @@ export class Studio {
     };
     try{
       progress('正在复核安装文件');
-      await this.updates.install(meta=>installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath}),async()=>{
+      const prepare=async()=>{
         this.preparedIds=updateWork(jobs.active).managed;
         progress('正在检查项目和设备占用');
         await prepareForUpdate({jobs,check,progress,disconnect:async()=>{await this.hud?.close();}});
-      });
+      };
+      if(acknowledge){
+        await prepare();
+        if(!acknowledge())throw Error('安装已中止，请在任务中心继续已保存的任务。');
+      }else{
+        await this.updates.install(meta=>installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath}),prepare);
+      }
       this.exitToInstall();
       return true;
     }catch(e){
@@ -818,7 +842,7 @@ export class Studio {
       this.prepareError=scrub(e.message,config);
       if(this.data.agent.connecting)this.data.agent=emptyData().agent;
       this.notify();this.rescan();
-      void this.readHud().catch(()=>{});
+      void this.resetHud().catch(()=>{});
       throw e;
     }
   }
@@ -841,10 +865,11 @@ export class Studio {
     }
     if(name==='site'&&Object.hasOwn(external,data.id))return shell.openExternal(external[data.id]);
     if(name==='detect')return detect(this.rt,normalize(data,this.config));
+    if(name==='environment.check')return this.diagnose(data?.storageKey);
     const c=this.config;
     if(!c)throw new Error('请先完成首次配置。');
     const hud=this.hud;
-    if(name.startsWith('agent.')&& !c.agentHud && name!=='agent.open')throw new Error('请在设置中启用 Pico HUD。');
+    if(name.startsWith('agent.')&& !c.agentHud)throw new Error('请在 Pico HUD 的「会话来源」中开启本机会话。');
     switch(name) {
       case 'job.confirmInstall':return this.jobs.confirmInstall(data);
       case 'job.reviseDevices':return this.jobs.confirmDevices(data,true);
@@ -938,7 +963,6 @@ export class Studio {
         finally{team.publishing=false;}
       }
       case 'agent.reconnect':return this.reconnectHud();
-      case 'agent.open':return this.openAgent();
       case 'agent.stats':return hud.stats(data.range,data.provider,data.force);
       case 'agent.sessions':{
         const s=await hud.sessions(data);
@@ -952,12 +976,18 @@ export class Studio {
         if(!target)throw new Error('目标会话暂不可达。');
         if(data.whitebox&&!/^claude(?:[ _-]?code)?(?:[ _-]cli)?$/i.test(target.client))throw Error('请先连接已授权的 Claude Code 会话。');
         if(typeof data.text!=='string')throw Error('请填写交接内容。');
-        const message=scrub(data.text,c).trim(),prompt=viaAgentHud(target,message);
+        const message=scrub(data.text,c).trim(),prompt=target.direct?'':viaAgentHud(target,message);
+        if(!message||message.length>10000)throw Error('请填写 1 至 10000 字的消息。');
         await this.confirm('会话交接','通过 Codex 发给「'+target.name+'」？',
           [target.client,target.project,target.id].filter(Boolean).join(' · ')+'\nPico 将请求排队发送一次，接收方可能开始工作。\n\n'+message,'确认发送');
         const match=(await hud.recipients()).find(r=>r.id===target.id&&r.reachable!==false);
-        if(!match||match.client!==target.client||match.project!==target.project||match.name!==target.name||this.config!==c||this.installing||this.saving)
+        if(!match||match.direct!==target.direct||match.client!==target.client||match.project!==target.project||match.name!==target.name||this.config!==c||this.installing||this.saving)
           throw Error('接收会话或项目已变化，请重新核对。');
+        if(target.direct){
+          const known=hud.known.get(data.id);
+          await queueCodex(c.codex||runtimePaths(this.rt).codex||this.env.codex,{...known,id:data.id},message,c.workspace);
+          return {queued:true};
+        }
         return this.jobs.consult({bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,prompt,target,message});
       }
       case 'codex.queue':{

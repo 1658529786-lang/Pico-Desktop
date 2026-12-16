@@ -5,7 +5,6 @@ import {existsSync} from 'node:fs';
 import {join,basename,dirname} from 'node:path';
 import {cpus} from 'node:os';
 import {createConnection} from 'node:net';
-import {shaFile} from './release.mjs';
 import {executionEnv,findBinary,powershell,runtimePaths} from './config.mjs';
 const exec=promisify(execFile);
 const utf8="[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';";
@@ -76,7 +75,7 @@ export async function devices(rt,config,adbLauncher) {
       // ADB can daemonize. Only when there is no existing server, ask for
       // a copy outside the versioned application directory to start it.
       const client=android&&adbLauncher?await adbLauncher(bin):bin;
-      const {stdout}=await exec(client,android?['devices','-l']:['list'],{...options,timeout:5500});
+      const {stdout}=await exec(client,android?['devices','-l']:['list'],{...options,cwd:dirname(client),timeout:5500});
       items.push(...(android?parseAdb(stdout):parseIos(stdout)));
     } catch {
       issues.push({platform,text:android?'ADB 暂不可用，请检查 SDK 目录与 5037 端口。':'未连接 Apple USB 服务，请核对 Apple 设备驱动和信任状态。'});
@@ -121,13 +120,15 @@ $items = foreach($p in $rows) {
     elseif($name -eq 'Code' -or $cmd -match '--type='){continue}
   [pscustomobject]@{pid=[int]$p.ProcessId;parent=[int]$p.ParentProcessId;name=$name;kind=$kind;memory=[math]::Round([double]$p.WorkingSetSize/1048576,1);ticks=([double]$p.KernelModeTime+[double]$p.UserModeTime)/10000;started=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}
 }
-[Console]::Write((ConvertTo-Json -InputObject @($items) -Compress))
+$sid = if(@($items | Where-Object {$_.name -eq 'Agent HUD'}).Count){[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}else{''}
+[Console]::Write((ConvertTo-Json -InputObject @{items=@($items);sid=$sid} -Depth 4 -Compress))
 `;
 export class ProcessMonitor {
   constructor(){this.prior=new Map();this.snapshot={items:[],checkedAt:0};this.cores=cpus().length||1;}
   async read() {
     try {
-      const rows=JSON.parse(await ps(processQuery,{timeout:20000})),now=Date.now();
+      const meta=JSON.parse(await ps(processQuery,{timeout:20000})),now=Date.now(),rows=meta.items;
+      this.hostSid=meta.sid;
       const current=new Map();
       const items=rows.map(({ticks,...item})=>{
         const prev=this.prior.get(item.pid);
@@ -143,32 +144,6 @@ export class ProcessMonitor {
   }
 }
 import {discoverWechat,isPinnedIde} from '../shared/local-tools.mjs';
-// Some installations live on another drive. Only auto-select a registry
-// candidate whose executable matches the trusted bundled build byte for byte.
-export function hudRegistryPath(value) {
-  const match=String(value).trim().match(/^"?([a-z]:\\[^"<>\r\n]*\\Agent HUD\.exe)"?(?:,\s*-?\d+)?$/i);
-  return match?.[1]||'';
-}
-async function registeredHud(bundled) {
-  if(process.platform!=='win32'||!existsSync(bundled))return '';
-  try{
-    const path=hudRegistryPath(await ps("(Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Agent HUD' -Name DisplayIcon).DisplayIcon",{timeout:3500}));
-    if(!path||!existsSync(path)||(await stat(path)).size!==(await stat(bundled)).size)return '';
-    const [candidate,known]=await Promise.all([shaFile(path),shaFile(bundled)]);
-    return candidate===known?path:'';
-  }catch{return '';}
-}
-// A --mcp child is only a relay. An actual host in this Windows session
-// must be running to serve snapshots. Never return its command line.
-export async function hudHostAge(bin) {
-  const age=await ps("$sid=[System.Diagnostics.Process]::GetCurrentProcess().SessionId;"+
-    "$hostProcess=Get-CimInstance -ClassName Win32_Process -Filter ('SessionId='+$sid) -Property Name,CommandLine,CreationDate | "+
-    "Where-Object { $_.Name -eq $env:PICO_SERVICE_EXE -and $_.CommandLine -notmatch '(?:^|\\s)\"?--mcp\\b' } | "+
-    "Sort-Object CreationDate | Select-Object -First 1; if($hostProcess){[math]::Floor(((Get-Date)-$hostProcess.CreationDate).TotalSeconds)}",
-    {timeout:6000,env:{...process.env,PICO_SERVICE_EXE:basename(bin)}});
-  return age===''?null:Math.max(0,Number(age));
-}
-
 export async function detect(rt,config) {
   if(!config.values?.QA_WECHAT_DEVTOOLS_DIR)await discoverWechat();
   const p=runtimePaths(rt),env=executionEnv(rt,config);
@@ -180,15 +155,11 @@ export async function detect(rt,config) {
     return {path,at:(await stat(path).catch(()=>null))?.mtimeMs||0};
   }));
   const codex=config.codex||findBinary('codex.exe',...clients.sort((a,b)=>b.at-a.at).map(c=>c.path))||p.codex;
-  const bundled=join(rt,'Agent HUD','Agent HUD.exe');
-  const installed=findBinary('Agent HUD.exe',join(local,'Programs','Agent HUD','Agent HUD.exe'),join(local,'Agent HUD','Agent HUD.exe'),
-    ...[process.env.ProgramFiles,process.env['ProgramFiles(x86)']].filter(Boolean).map(dir=>join(dir,'Agent HUD','Agent HUD.exe')));
-  const hud=config.hudPath||installed||await registeredHud(bundled)||bundled;
   const has=(path,...parts)=>!!path&&existsSync(join(path,...parts));
   const rows=[
     ['node','Node.js 24 · SQLite',has(p.node),'CLI、原任务和服务队列'],
     ['git','Git',has(p.git),'内置仓库客户端'],
-    ['agent','Pico HUD',has(hud),hud===bundled?'随附 0.6.6':'使用本机版本'],
+    ['agent','Pico HUD',true,'已内置 · 随工作台运行'],
     ['codex','Codex',has(codex),codex===p.codex?'随包 CLI · 首次运行需本人登录':'本机 CLI · 复用当前用户登录'],
     ['android','Android · ADB',has(env.ANDROID_HOME,'platform-tools/adb.exe'),'连接手机后开启 USB 调试'],
     ['android','Appium · UiAutomator2',has(env.APPIUM_MCP_NODE_MODULES,'appium-mcp/dist/index.js')&&has(env.JAVA_HOME,'bin/java.exe'),'原生自动化驱动与 Java'],
@@ -203,6 +174,6 @@ export async function detect(rt,config) {
     ['source','Vue · TypeScript · UnoCSS',has(rt,'frontend/node_modules/typescript/lib/typescript.js')&&has(rt,'frontend/node_modules/vue/package.json')&&has(rt,'frontend/node_modules/unocss/package.json'),'使用项目或随包依赖，执行时核对锁文件'],
     ['source','JDK · Maven',has(env.JAVA_HOME,'bin/javac.exe')&&has(env.HOSPITAL_WHITEBOX_MAVEN_HOME),'独立仓库按项目锁文件补齐业务依赖'],
   ];
-  return {codex,hud:has(hud)?hud:'',bundledHud:hud===bundled,items:rows.map(([id,name,ready,detail])=>({id,name,ready,detail})),
+  return {codex,items:rows.map(([id,name,ready,detail])=>({id,name,ready,detail})),
     browser:env.QA_BROWSER_EXECUTABLE?basename(env.QA_BROWSER_EXECUTABLE):'',sdk:env.ANDROID_HOME,git:p.git};
 }

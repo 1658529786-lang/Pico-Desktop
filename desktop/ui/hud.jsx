@@ -1,64 +1,150 @@
-import React,{useState,useEffect} from 'react';
-import {ArrowUpRight,Activity,Pin,Minus,X,ChevronRight} from 'lucide-react';
-import {api,win,AppContext,AppLogo,Provider,Dot,Status,Btn,cn,ago,short,fmtTime,Empty,Spinner} from './core.jsx';
-import {ProviderSummary} from './overview.jsx';
+import React,{useEffect,useRef,useState} from 'react';
+import {Activity,ArrowUpRight,Bell,ChevronDown,ChevronUp,Cpu,EyeOff,Settings2,Smartphone} from 'lucide-react';
+import {win,AppLogo,Provider,cn,useApp,ago,percent,labelStatus,active,Bar,Card,Tabs,Toggle,Btn} from './core.jsx';
+import {hudOptions,quotaText} from '../shared/hud-options.mjs';
 import './hud.css';
 
-export function PicoHud(){
-  const [state,set]=useState(null),[error,fail]=useState(''),[onlyActive,filter]=useState(false);
+function Pulse({on}) {
+  return <span aria-hidden="true" className={cn('island-wave',on&&'on')}>{[5,11,17,10,6].map((n,i)=><i key={i} style={{height:n,animationDelay:(i*.14)+'s'}}/>)}</span>;
+}
+function Capsule({state:s,wide=false}){
+  const {task:t,config:c,devicesOnline:n,pending,activeCount:count,quota:q}=s;
+  const h=c.hud,p=percent(t),small=c.compact==='small'&&!wide;
+  const busy=active(t)||count>0,showDevices=h.showDevices&&(wide||!small||!t);
+  const title=pending?'等你确认':t?(active(t)?'测试中':labelStatus(t.status)):count?count+' 个会话':'Pico HUD';
+  const alt=!showDevices&&h.showQuota&&q&&!small;
+  return <div className={cn('island-cap',small&&'slim')}>
+    <AppLogo size={small?22:25}/>
+    <span className={cn('island-live',pending&&'waiting')}>{pending?<Bell size={14}/>:<Pulse on={busy}/>}<b>{title}</b></span>
+    {p!=null&&<strong className="island-number">{p}%</strong>}
+    <span className="spacer"/>
+    {showDevices?<span className="island-device"><Smartphone size={14}/>{n??'–'}</span>:
+      alt?<span className="island-device">{quotaText(q.used,h.quotaMode)}</span>:
+      !small&&count>0?<span className="island-device"><Activity size={14}/>{count}</span>:null}
+    {wide?<ChevronUp size={14}/>:<ChevronDown size={14}/>}
+  </div>;
+}
+export function Mini(){
+  const {state:s}=useApp(),[wide,setWide]=useState(false),[bottom,setBottom]=useState(false);
+  const timer=useRef(),drag=useRef();
+  const {task:t,config:c,quota:q}=s,h=c.hud;
+  const show=(page,options={})=>win('show',{page,...options});
+  const settings=()=>show('agents',{tab:'display'});
   useEffect(()=>{
-    document.title='Pico HUD';
-    const off=window.qa.on('state',set);
-    api('get').then(s=>set(old=>old||s)).catch(e=>fail(e.message));
-    const close=e=>{if(e.key==='Escape')win('close');};
-    window.addEventListener('keydown',close);
-    return()=>{off();window.removeEventListener('keydown',close);};
+    const off=window.qa.on('wide',v=>{setWide(v.wide);setBottom(v.bottom);});
+    return ()=>{off();clearTimeout(timer.current);};
   },[]);
-  useEffect(()=>{
-    const scheme=matchMedia('(prefers-color-scheme: dark)');
-    const change=()=>{
-      const mode=state?.config?.appearance||'dark';
-      document.documentElement.dataset.theme=mode==='system'?(scheme.matches?'dark':'light'):mode;
-      document.documentElement.classList.toggle('motion-off',state?.config?.motion===false);
-    };
-    change();scheme.addEventListener('change',change);return()=>scheme.removeEventListener('change',change);
-  },[state?.config?.appearance,state?.config?.motion]);
-  const a=state?.agent,pinned=!!state?.pinned,online=!!a?.online;
-  const sessions=online?[...a.sessions].sort((a,b)=>Number(b.state==='running')-Number(a.state==='running')||Date.parse(b.at)-Date.parse(a.at)):[];
-  const running=sessions.filter(s=>s.state==='running');
-  const items=onlyActive?running:sessions;
-  return <AppContext.Provider value={{state}}>
-    <div className="pico-hud">
-      <header><AppLogo size={23}/><b>Pico HUD</b><Dot kind={online?'mint':'dim'}/><div className="spacer"/>
-        <Btn small ghost icon={Pin} aria-label="置顶" aria-pressed={pinned} className={cn(pinned&&'mint')} title={pinned?'取消置顶':'置顶'} onClick={()=>win('pin')}/>
-        <Btn small ghost icon={Minus} aria-label="最小化" onClick={()=>win('minimize')}/>
-        <Btn small ghost icon={X} aria-label="关闭悬浮面板" onClick={()=>win('close')}/>
-      </header>
-      {!state?<div className="hud-wait">{error||<Spinner/>}</div>:!online?
-        <Empty icon={Activity} title={state.config.agentHud?(a.connecting?'正在连接 Pico HUD':'暂未连接 Pico HUD'):'尚未启用 Pico HUD'} desc={state.config.agentHud?(a.message||'可在工作台检查插件授权与连接状态。'):'在偏好设置中启用后即可查看会话。'} compact>
-          <Btn small onClick={()=>win('show',state.config.agentHud?'sessions':'config')}>{state.config.agentHud?'查看连接':'连接设置'}<ArrowUpRight size={13}/></Btn>
-        </Empty>:<>
-        <div className="hud-metrics">
-          <button onClick={()=>filter(v=>!v)} aria-pressed={onlyActive} title={onlyActive?'显示全部近期会话':'只看进行中的会话'}><small>进行中</small><b className="mint">{running.length}</b></button>
-          <button onClick={()=>win('show','sessions')} title="打开会话列表"><small>待授权</small><b className={a.approvals?'amber':''}>{a.approvals||0}</b></button>
-          <button onClick={()=>win('show','stats')} title="查看用量统计"><small>近期会话</small><b>{sessions.length}</b></button>
+  const expand=next=>{clearTimeout(timer.current);if(!drag.current)win('expand',next);};
+  const enter=()=>{clearTimeout(timer.current);if(h.expand==='hover'&&!drag.current&&!wide)timer.current=setTimeout(()=>expand(true),230);};
+  const leave=()=>{clearTimeout(timer.current);if(!drag.current&&h.expand==='hover')timer.current=setTimeout(()=>expand(false),340);};
+  const end=(moved=true)=>{
+    if(!drag.current)return;
+    drag.current=null;
+    win('drag',moved?'end':'cancel');
+    if(!moved){
+      if(h.expand==='click')expand(!wide);
+      else show('agents');
+    }
+  };
+  const p=percent(t);
+  return <div className={cn('island',wide&&'opened',bottom&&'bottom')} onMouseEnter={enter} onMouseLeave={leave}>
+    <button className="island-trigger" aria-expanded={wide} aria-label="Pico HUD" onPointerDown={e=>{
+       if(e.button!==0)return;
+       clearTimeout(timer.current);e.currentTarget.setPointerCapture(e.pointerId);
+       drag.current={x:e.screenX,y:e.screenY,moved:false};win('drag','start');
+    }} onPointerMove={e=>{
+       const d=drag.current;if(!d)return;
+       if(Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)>4)d.moved=true;
+       if(d.moved)win('drag','move');
+    }} onPointerUp={()=>end(drag.current?.moved)} onPointerCancel={()=>end()} onLostPointerCapture={()=>end()}
+       onContextMenu={e=>{e.preventDefault();settings();}}><Capsule state={s} wide={wide}/></button>
+    {wide&&<div className="island-main">
+      {h.showTask&&<button className="island-task" onClick={()=>show('tasks',t?{id:t.id,job:t.job}:{})}>
+        <div><strong className="ellipsis">{t?.title||'暂无测试任务'}</strong><ArrowUpRight size={14}/></div>
+        <div><span className="ellipsis">{t?.step||labelStatus(t?.status)||'在任务中心查看进度'}</span><small>{t?.total?t.done+' / '+t.total:'任务中心'}</small></div>
+        <Bar value={p||0} size={4} color={s.pending?'amber':'mint'}/>
+      </button>}
+      {h.showDevices&&<button className="island-hardware" onClick={()=>show('system')}>
+        <Smartphone size={15}/>在线设备 <b>{s.devicesOnline??'–'}</b><i/><Cpu size={15}/>进程 <b>{s.processes??'–'}</b><span className="spacer"/><ArrowUpRight size={14}/>
+      </button>}
+      {c.agentHud&&h.showSessions&&<div className="island-sessions">
+        <button onClick={()=>show('agents')} className="island-section">近期会话<span className="spacer"/>{s.activeCount?'工作中 '+s.activeCount:'查看全部'}<ArrowUpRight size={13}/></button>
+        <div className="island-list" style={{height:h.sessionCount*40}}>
+          {s.sessions.length?s.sessions.map(r=><button key={r.id} onClick={()=>show('agents',{hudSession:r.id})}>
+            <Provider id={r.source} size={17}/><span className="ellipsis">{r.name}</span>{active(r)?<Pulse on/>:<small>{ago(r.at)}</small>}</button>):
+            <span className="island-empty">暂无近期会话</span>}
         </div>
-        <section className="hud-content">
-          {a.providers.length>0&&<button className="hud-sources" title="查看账号与额度" onClick={()=>win('show','quota')}><ProviderSummary limit={4}/></button>}
-          <div className="hud-subhead"><b>{onlyActive?'进行中的会话':'最近活动'}</b><div className="spacer"/>
-            <button className="link" onClick={()=>filter(v=>!v)}>{onlyActive?'显示全部':'只看进行中'}</button></div>
-          {!items.length?<p className="hud-quiet">{onlyActive?'当前没有进行中的会话':'暂无会话记录'}</p>:
-            items.slice(0,16).map(s=><button className="hud-thread" title={s.name} key={s.id} onClick={()=>win('show',{id:s.id})}>
-              <Provider id={s.source} size={18}/>
-              <div className="grow"><strong className="ellipsis">{s.name}</strong>
-                <div className="row sub"><span className="ellipsis">{s.project||s.client||s.source}</span>
-                  {s.tokens!=null&&<span>· {short(s.tokens)} tokens</span>}</div></div>
-              <div className="hud-age"><Status value={s.state} plain/><small>{ago(s.at)}</small></div>
-            </button>)}
-        </section>
+      </div>}
+      {c.agentHud&&h.showQuota&&<button className="island-quota" onClick={()=>show('agents',{tab:'quota'})}>
+        {q?<><Provider id={q.vendor} size={16}/>{q.label} · {h.quotaMode==='remaining'?'剩余':'已用'}<span className="spacer"/>
+          {q.status==='stale'&&<small>待刷新</small>}<strong className={q.used>=85?'amber':'mint'}>{quotaText(q.used,h.quotaMode)}</strong></>:<>额度<span className="spacer"/><small>暂无可用记录</small></>}
+      </button>}
+      <div className="island-controls">
+        <button onClick={settings} aria-label="灵动岛设置"><Settings2 size={15}/>设置</button>
+        <button onClick={()=>win('hide')} aria-label="隐藏灵动岛"><EyeOff size={15}/>隐藏</button>
+        <span className="spacer"/><button onClick={()=>show('agents')}>Pico HUD<ArrowUpRight size={14}/></button>
+      </div>
+    </div>}
+  </div>;
+}
+
+export function HudSettings(){
+  const {state:s,act,update}=useApp();
+  const c=s.config,h=hudOptions(c.hud);
+  const [panel,change]=useState('island'),[saving,setSaving]=useState(false);
+  const write=async change=>{
+    if(saving)return;
+    setSaving(true);
+    try{
+      const next=await act('preference',change);
+      if(next)update(v=>({...v,config:next}));
+    }finally{setSaving(false);}
+  };
+  const save=(key,value)=>write({hud:{...h,[key]:value}});
+  const switches=(key,title,note,disabled=false)=><div key={key} className="hud-row">
+    <div><b>{title}</b>{note&&<small>{note}</small>}</div>
+    <Toggle value={h[key]} title={title} disabled={disabled||saving} onChange={value=>save(key,value)}/>
+  </div>;
+  const choices=(key,title,options)=><div className="hud-row" key={key}><b>{title}</b>
+    <Tabs aria={title} options={options} value={h[key]} onChange={value=>save(key,value)}/></div>;
+  const providers=s.agent.providers||[];
+  const fake={config:c,devicesOnline:2,activeCount:1,task:h.showTask?{status:'running',done:12,total:16}:null,
+    quota:h.showQuota?{used:32}:null};
+  return <Card className="hud-options">
+    <div className="hud-preview"><div className="hud-sample" style={{opacity:h.opacity/100,width:c.compact==='small'?196:278}}><Capsule state={fake}/></div>
+      <small>灵动岛预览 · 拖动可移动，右键打开设置</small></div>
+    <div className="hud-body">
+      <Tabs aria="HUD 设置分类" value={panel} onChange={change} options={[['island','外观与交互'],['content','显示内容'],['source','会话来源'],['alert','提醒']]}/>
+      {panel==='island'?<>
+        <div className="hud-row"><b>大小</b><Tabs aria="大小" value={c.compact} options={[['normal','标准'],['small','紧凑']]} onChange={compact=>write({compact})}/></div>
+        <div className="hud-row"><b>停靠位置</b><div className="row"><Btn small ghost onClick={()=>win('reset')}>重置位置</Btn>
+          <Tabs aria="停靠位置" value={h.placement} onChange={v=>v===h.placement?win('reset'):save('placement',v)} options={[['left','左上'],['center','居中'],['right','右上']]}/></div></div>
+        {choices('expand','展开方式',[['hover','悬停'],['click','点击']])}
+        {choices('opacity','不透明度',[[80,'80%'],[90,'90%'],[100,'100%']])}
+        {switches('topmost','窗口置顶','在其他窗口上方显示，不切换输入焦点。')}
+      </>:panel==='content'?<>
+        {switches('showTask','测试进度','优先展示置顶任务和正在运行的任务。')}
+        {switches('showDevices','在线设备与进程')}
+        {switches('showSessions','近期会话','优先展示正在工作的会话。',!c.agentHud)}
+        {h.showSessions&&c.agentHud&&choices('sessionCount','会话数量',[[1,'1 条'],[3,'3 条'],[5,'5 条']])}
+        {switches('showQuota','账号额度',null,!c.agentHud)}
+        {h.showQuota&&c.agentHud&&choices('quotaMode','额度显示',[['remaining','剩余'],['consumed','已用']])}
+        {switches('privateTitles','隐藏灵动岛中的标题','共享屏幕时只显示运行状态和来源。')}
+      </>:panel==='source'?<>
+        <div className="hud-row"><div><b>读取本机会话</b><small>只显示本机可用的会话信息，关闭后仍可查看测试进度。</small></div>
+          <Toggle title="读取本机会话" value={c.agentHud} disabled={saving} onChange={agentHud=>write({agentHud})}/></div>
+        {c.agentHud&&<>
+          {switches('projectOnly','只看当前项目')}
+          {choices('range','默认统计周期',[['24h','24 小时'],['7d','7 天'],['30d','30 天']])}
+          {providers.map(p=><div key={p.id} className="hud-row"><div className="row"><Provider id={p.id} size={18}/><b>{p.name||p.id}</b></div>
+            <Toggle title={p.name||p.id} value={!h.hiddenSources.includes(p.id)} disabled={saving} onChange={on=>save('hiddenSources',on?h.hiddenSources.filter(id=>id!==p.id):[...h.hiddenSources,p.id])}/></div>)}
+          {!providers.length&&<p className="sub">发现本机可用的会话后，来源会自动列在这里。</p>}
+        </>}
+      </>:<>
+        {switches('needsInput','等待确认','Pico 在后台时，提醒你确认测试设备。')}
+        {switches('taskFinished','任务结束','当前展示的任务完成或失败时通知。')}
+        {choices('quotaAlert','额度已用提醒',[[0,'关闭'],[80,'80%'],[90,'90%'],[95,'95%']])}
       </>}
-      <footer><span>{online?'最近更新 '+fmtTime(a.at):'本机'}</span><span className="spacer"/>
-        <button className="link" onClick={()=>win('show','sessions')}>打开工作台 <ChevronRight size={13}/></button></footer>
     </div>
-  </AppContext.Provider>;
+  </Card>;
 }

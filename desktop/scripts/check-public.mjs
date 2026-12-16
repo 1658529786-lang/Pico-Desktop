@@ -7,7 +7,7 @@ import {desktop} from './paths.mjs';
 
 const scripts=['apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
   'file-pack.mjs','frontend.mjs','installer.nsi','office-runtime.mjs','package.mjs','paths.mjs',
-  'PicoPatch.cs','PicoUpdate.cs','PicoLocks.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
+  'compile-update.mjs','replace-installed.mjs','repair-full.mjs','PicoPatch.cs','PicoUpdate.cs','PicoLocks.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
   'signing.mjs','source-snapshot.mjs','start.mjs','unpack.mjs'];
 const runtime=['frontend/package.json','frontend/package-lock.json','package.json','package-lock.json',
   'go-ios-LICENSE.txt','office.lock.json','PicoOffice.java','requirements.lock','tools.lock.json'];
@@ -18,7 +18,7 @@ const starter=['agent.mjs','AGENTS.md','TESTING.md','qa-service.mjs','regression
 const files=['assets/mark.svg','Pico-使用指南.md','PUBLIC.md','BUILD.md','package.json','package-lock.json',
   ...scripts.map(x=>'scripts/'+x),...runtime.map(x=>'runtime/'+x),...starter.map(x=>'starter/'+x)];
 const rules={
-  main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:local-tools\.mjs|web-accounts\.mjs|schema\.mjs|update-key\.json)$/,
+  main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:local-tools\.mjs|web-accounts\.mjs|prd-links\.mjs|hud-options\.mjs|schema\.mjs|update-key\.json)$/,
   ui:/^(?:index\.html|[a-z][a-z0-9-]*\.(?:css|jsx))$/
 };
 for(const [dir,re] of Object.entries(rules)){

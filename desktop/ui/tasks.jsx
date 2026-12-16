@@ -5,6 +5,7 @@ import {ArrowLeft,ArrowRight,ArrowUpRight,BookOpen,Box,ChevronRight,ChevronDown,
 import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,envNames,labelStatus,roleName,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
 import {Scope,TaskRows,TaskAvatar,ContinueCase} from './overview.jsx';
 import {subjects,envChoices} from './settings.jsx';
+import {safeReport} from './diagnostics.jsx';
 
 const unfinished=t=>['running','starting'].includes(t.status);
 const filters={all:()=>true,trash:()=>true,paused:t=>t.status==='paused',live:unfinished,waiting:t=>['queued','waiting','stale'].includes(t.status),
@@ -82,10 +83,15 @@ export function Tasks({route}){
     </Card>
   </Page>;
 }
+function intakeBody(form){
+  const {files=[],jobId,needsScope,...fields}=form;
+  const sheet=files.length===1&&files[0].kind==='sheet'&&!form.text?.trim();
+  return {...fields,fileIds:files.map(f=>f.id),...(!sheet&&{sheet:'',range:''})};
+}
 export function Intake({reason}){
   const {state:s,dismiss,job,act,draft}=useApp();
   const [form,update]=useState(()=>({text:'',files:[],title:'',subject:s.config.subject,environment:s.config.environment,fresh:false,...draft.current,needsScope:reason==='scope'}));
-  const set=p=>update(old=>({...old,...p}));
+  const set=p=>update(old=>({...old,...p,jobId:undefined}));
   const [pending,wait]=useState(false),[drop,highlight]=useState(false),[error,show]=useState('');
   const files=form.files||[],text=form.text||'';
   useEffect(()=>{draft.current=form;},[form]);
@@ -116,12 +122,11 @@ export function Intake({reason}){
   }
   async function submit(registerOnly=false){
     if(pending||!ready)return;
-    const {files:unused,...fields}=form;
-    const body={...fields,fileIds:files.map(f=>f.id),...(!sheet&&{sheet:'',range:''})};
+    const body=intakeBody(form);
     draft.current={...form};wait(true);
     try{const id=await job({type:registerOnly?'intake':'codexTest',body});if(id&&draft.current)draft.current.jobId=id;}finally{wait(false);}
   }
-  return <Modal title="新建提测" icon={FileText} subtitle="提供 PRD 后点「运行」，Pico 会调用 Codex、自动派单并汇总回执。" width={702} footer={<>
+  return <Modal title="新建提测" icon={FileText} subtitle="运行后，Pico 将以完全访问模式调用 Codex，自动派单并汇总回执。" width={702} footer={<>
     <Btn ghost onClick={discard} disabled={pending}>取消</Btn><div className="spacer"/>
     <Btn icon={Play} primary busy={pending} disabled={!ready} onClick={()=>submit()}>运行</Btn></>}>
     <div className={cn('prd-composer',drop&&'dragging')} onDragOver={e=>{e.preventDefault();highlight(true);}}
@@ -155,7 +160,7 @@ export function Intake({reason}){
       <div className="setting-row"><div className="grow"><strong>作为新一轮提测</strong><p>默认沿用相同材料和范围的任务。</p></div><Toggle title="作为新一轮提测" value={form.fresh} onChange={fresh=>set({fresh})}/></div>
       {!only&&<div className="setting-row"><span className="sub grow">只保存需求，稍后从任务详情运行。</span><Btn small disabled={!ready||pending} onClick={()=>submit(true)}>仅登记</Btn></div>}
     </details>
-    <p className="prd-notice"><SquareTerminal size={15}/>{form.environment==='product'?'生产环境仅核对已授权的只读内容，运行前需要确认。':'运行时使用本人的 Codex 账号处理材料。请勿附带密码或令牌。'}</p>
+    <p className="prd-notice"><SquareTerminal size={15}/>{form.environment==='product'?'生产环境仅核对已授权的只读内容，运行前需要确认。':/https?:\/\//i.test(text)?'Codex 会用已授权的浏览器打开链接并读取正文。请勿附带密码或令牌。':'运行时使用本人的 Codex 账号处理材料。请勿附带密码或令牌。'}</p>
   </Modal>;
 }
 function CodexFlow({job,live}){
@@ -324,21 +329,33 @@ function MiniCheck({check}){
   </div>;
 }
 export function JobDetail({id}){
-  const {state:s,open,dismiss,act,job}=useApp();
+  const {state:s,open,dismiss,act,job,draft}=useApp();
+  const [trying,retrying]=useState(false);
   const j=s.jobs.find(x=>x.id===id),live=active(j);
   const output=useRequest(()=>api('result',{id}),[id,j?.state,live?s.checkedAt:0],{keep:true});
   const auto=j?.type==='codexTest',isNew=j?.type==='intake',ready=j?.taskId&&s.tasks.find(t=>t.id===j.taskId);
+  const canRetry=auto&&!live&&!j.taskId&&j.documentIssue&&draft.current?.jobId===id;
+  async function retryRead(){
+    if(trying||!canRetry||draft.current?.jobId!==id)return;
+    retrying(true);
+    try{
+      const next=await job({type:'codexTest',body:intakeBody(draft.current)});
+      if(next&&draft.current?.jobId===id)draft.current.jobId=next;
+    }finally{retrying(false);}
+  }
   const options=j?.type==='run'&&!live&&ready?.resumeCases?.filter(o=>j.resultRuns?.includes(o.runId))||[];
   const pct=j?.percent??percent(j);
   return <Modal icon={SquareTerminal} title={j?.label||'本地操作'} subtitle={j?fmtTime(j.started,true)+' 启动'+(j.pid?' · PID '+j.pid:'')+(j.port?' · 127.0.0.1:'+j.port:''):''} width={auto?730:680}
     footer={<><Btn ghost onClick={dismiss}>{live?auto?'收起':'在后台继续':'关闭'}</Btn><div className="spacer"/>
       {auto&&j.threadId&&<Btn ghost icon={SquareTerminal} onClick={()=>open('conversations',{threadId:j.threadId})}>查看会话</Btn>}
+      {auto&&!live&&j.documentIssue&&<CopyBtn label="复制诊断" title="复制脱敏诊断" text={safeReport(s.updates?.version,[j.documentIssue])}/>}
       {!auto&&!j?.type?.startsWith('codex')&&output.data&&<CopyBtn text={output.data} label="复制输出"/>}
       {auto&&live&&<TaskActions run={j} modal/>}
       {auto&&live&&<Btn danger icon={Square} disabled={!!j.pausing} busy={j.stopping} onClick={()=>act('stop',{id})}>停止运行</Btn>}
       {live&&j?.daemon&&<Btn danger busy={j.stopping} icon={Square} onClick={()=>act('stop',{id})}>停止服务</Btn>}
       {auto&&!live&&j.reason==='version'&&<Btn onClick={()=>act('site',{id:'codex'})}>获取 Codex</Btn>}
-      {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
+      {(auto||isNew)&&!live&&!j?.taskId&&<Btn primary={!canRetry} disabled={trying} onClick={()=>open('intake',{reason:j?.reason})}>{j?.reason==='scope'?'核对范围':j?.reason==='login'?'返回重试':'补充材料'}</Btn>}
+      {canRetry&&<Btn primary icon={RefreshCw} busy={trying} onClick={retryRead}>{j.documentIssue.code==='LOGIN'?'登录后继续':'重新读取'}</Btn>}
       {ready&&<Btn icon={ListChecks} onClick={()=>open('task',{id:j.taskId})}>任务详情</Btn>}
       {options.length===1&&<ContinueCase task={ready} option={options[0]}/>}
       {ready&&!live&&(isNew||auto&&j.state!=='finished')&&<Btn primary icon={Play} onClick={()=>job({type:'codexTest',taskId:j.taskId})}>{isNew?'运行':'继续运行'}</Btn>}</>}>

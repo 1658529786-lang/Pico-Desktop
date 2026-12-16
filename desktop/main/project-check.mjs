@@ -3,9 +3,11 @@ import {pathToFileURL} from 'node:url';
 import {homedir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {lstat,open,realpath} from 'node:fs/promises';
+import {open} from 'node:fs/promises';
+import {codexEnvironment,codexPolicy} from './codex-run.mjs';
+import {connectCodex} from './codex-client.mjs';
 import {integration,cli} from './codex.mjs';
-import {validateProject,systemEnv,powershell} from './config.mjs';
+import {validateProject,systemEnv,powershell,runtimePaths} from './config.mjs';
 const execute=promisify(execFile);
 
 // Use SIDs for comparisons, including localized Windows. Never return an
@@ -37,11 +39,6 @@ export function sandboxLog(env=process.env,now=new Date()){
   const base=env.CODEX_HOME&&isAbsolute(env.CODEX_HOME)?env.CODEX_HOME:join(env.USERPROFILE||homedir(),'.codex');
   return join(base,'.sandbox','sandbox.'+day+'.log');
 }
-async function logPosition(file){
-  const entry=await lstat(file).catch(()=>null);
-  if(!entry||!entry.isFile()||entry.nlink>1||relative(file,await realpath(file))!=='')return null;
-  return {size:entry.size,ino:entry.ino};
-}
 export function sandboxProblem(dir,stderr,chunk=''){
   const normalize=s=>s.toLowerCase().replaceAll('\\','/').replace(/\/+/g,'/');
   const folder=join(dir,'.codex'),target=normalize(folder);
@@ -52,28 +49,28 @@ export function sandboxProblem(dir,stderr,chunk=''){
   if(/unknown (?:option|argument)|unexpected argument|unrecognized subcommand|profile .*not found/i.test(source))return '此 Codex CLI 不支持工作区检查，请更新客户端后重试。';
   return '无法在 Codex 工作区内读取项目入口，请检查所选目录和 CLI。';
 }
-async function sandbox(bin,rt,dir){
+// Use the same binary, environment and session policy as a real intake. No turn
+// is sent, so this probe neither submits a PRD nor creates a user-visible chat.
+export async function checkCodexAccess({config,rt,env},cwd,connect=connectCodex){
+  const bin=config.codex||runtimePaths(rt).codex||env?.codex;
   if(!bin)return {ok:null,detail:'未安装 Codex，仍可使用本地项目'};
-  const log=sandboxLog(),before=await logPosition(log).catch(()=>null);
-  const code="const f=require('node:fs');for(const p of ['AGENTS.md','agent.mjs','regression-mcp.mjs']){const fd=f.openSync(p,'r');f.closeSync(fd)};console.log(JSON.stringify({cwd:f.realpathSync('.')}))";
+  const signal=AbortSignal.timeout(30000);
+  let rpc;
   try{
-    const {stdout}=await execute(bin,['sandbox','-C',dir,'-P',':workspace','--',join(rt,'node/node.exe'),'-e',code],
-      {env:systemEnv(),cwd:dir,windowsHide:true,timeout:35000,maxBuffer:131072});
-    const actual=JSON.parse(stdout.trim().split(/\r?\n/).at(-1)).cwd;
-    if(typeof actual!=='string'||!isAbsolute(actual)||relative(dir,actual)!=='')throw Error();
-    return {ok:true,detail:'当前目录和 3 个入口可读'};
+    for(const entry of ['AGENTS.md','agent.mjs','regression-mcp.mjs']){
+      const file=await open(join(cwd,entry),'r');await file.close();
+    }
+    rpc=await connect({bin,cwd,config,env:codexEnvironment(rt,config,bin),signal,progress(){},readOnly:true});
+    const actual=await rpc.call('thread/start',{cwd,ephemeral:true,...codexPolicy},25000);
+    if(!actual?.thread?.ephemeral||typeof actual.cwd!=='string'||!isAbsolute(actual.cwd)||relative(cwd,actual.cwd)!=='')
+      return {ok:false,detail:'Codex 未在选定的项目目录启动，请检查工作区与 CLI 版本。'};
+    if(actual.sandbox?.type!=='dangerFullAccess'||actual.approvalPolicy!==codexPolicy.approvalPolicy)
+      return {ok:false,detail:'当前策略限制了完全访问。请核对组织策略和项目权限。'};
+    return {ok:true,detail:'完全访问 · 当前目录和 3 个入口可读'};
   }catch(e){
-    let fresh='';
-    try{
-      const after=await logPosition(log);
-      if(after&&(!before||before.ino===after.ino)&&after.size>(before?.size||0)){
-        const start=Math.max(before?.size||0,after.size-65536);
-        const f=await open(log,'r');
-        try{const b=Buffer.alloc(after.size-start);await f.read(b,0,b.length,start);fresh=b.toString('utf8');}finally{await f.close();}
-      }
-    }catch{}
-    return {ok:false,detail:e.killed?'沙箱启动超时，请检查客户端。':sandboxProblem(dir,String(e.stderr||''),fresh),log};
-  }
+    if(/WRITE_DAC|deny ace|setup refresh/i.test(e.message))return {ok:false,detail:sandboxProblem(cwd,e.message),log:sandboxLog()};
+    return {ok:false,detail:signal.aborted?'Codex 连接超时，请检查客户端。':'无法确认项目访问权限，请检查 CLI、目录和组织策略。'};
+  }finally{await rpc?.close();}
 }
 async function probe({home,rt},dir,kind){
   const load=name=>import(pathToFileURL(join(rt,'node_modules/@modelcontextprotocol/sdk/dist/esm/client/'+name+'.js')).href);
@@ -100,7 +97,7 @@ export async function checkProject(context){
   const foreign=access.some(v=>['other','sandbox','link'].includes(v));
   rows.push({name:'配置归属',ok:foreign?false:access.includes('unknown')?null:true,
     detail:foreign?'请核对目录和配置文件的所有者 · '+join(dir,'.codex'):access.includes('unknown')?'无法确认所有者':access.includes('missing')?'尚未创建完整接入配置':'本机账户或管理员组'});
-  rows.push({name:'Codex 沙箱',...await sandbox(context.env.codex,context.rt,dir)});
+  rows.push({name:'Codex 提测权限',...await checkCodexAccess(context,dir)});
   for(const [name,kind] of [['pico','mcp'],['pico_gitlab','gitlab']]){
     const result=!state.linked?{ok:null,detail:state.stale?'请先更新接入路径':'接入项目 MCP 后可检查'}:
       await probe(context,dir,kind).catch(()=>({ok:false,detail:'未能读取本机状态，请检查当前项目与接入配置'}));

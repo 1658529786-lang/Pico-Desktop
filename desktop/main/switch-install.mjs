@@ -48,9 +48,10 @@ export async function verifyRetained({app,files},kept){
     }catch{busy(group);}
   }
 }
-const scope=(app,stage,previous)=>{
+const scope=(app,stage,previous,full)=>{
   const root=folder(dirname(app)),suffix=basename(stage).slice(10);
-  if(basename(app)!=='app'||dirname(stage)!==root||dirname(previous)!==root||fs.existsSync(previous)||
+  if(basename(app)!=='app'||dirname(stage)!==root||dirname(previous)!==root||fs.existsSync(previous))stop();
+  if(full?basename(stage)!=='.pico-stage'||basename(previous)!=='.pico-old':
     !/^\.pico-new-[0-9a-f-]{36}$/.test(basename(stage))||basename(previous)!=='.pico-backup-'+suffix)stop();
   folder(app);folder(stage);
 };
@@ -68,8 +69,8 @@ function siblings(path,kept){
   const rank=n=>n==='Pico.exe'?0:n==='.pico.ini'?1:2;
   return list.sort((a,b)=>rank(a)-rank(b));
 }
-export function switchImage({app,stage,previous,kept,rename=fs.renameSync}){
-  scope(app,stage,previous);
+export function switchImage({app,stage,previous,kept,rename=fs.renameSync,split=false,full=false}){
+  scope(app,stage,previous,full);
   const moves=[];
   let created=false;
   const move=(src,dst)=>{
@@ -77,7 +78,7 @@ export function switchImage({app,stage,previous,kept,rename=fs.renameSync}){
     rename(src,dst);moves.push([src,dst]);
   };
   try{
-    if(!kept.size){
+    if(!kept.size&&!split){
       move(app,previous);
       move(stage,app);
       return;
@@ -103,5 +104,24 @@ export function switchImage({app,stage,previous,kept,rename=fs.renameSync}){
       try{fs.rmdirSync(previous);}catch{}
     }
     throw e;
+  }
+}
+
+// A server can hold the app directory as its working directory even when
+// its executable lives elsewhere. Leave that directory in place. Roll back
+// each attempt before retrying so an antivirus scan cannot strand half an app.
+// This runs only in the signed installer worker, never on the Electron UI.
+export async function replaceImage(options,{wait=ms=>new Promise(r=>setTimeout(r,ms)),recheck=async()=>{}}={}){
+  let split=!!options.kept.size;
+  for(let attempt=0;;attempt++){
+    try{
+      await recheck();
+      switchImage({...options,split});
+      return {split};
+    }catch(e){
+      if(e.preserve||e.group||!['EBUSY','EPERM','EACCES','ENOTEMPTY'].includes(e.code)||attempt>=6)throw e;
+      if(!split&&e.path===options.app)split=true;
+      await wait([100,220,420,750,1100,1500][attempt]);
+    }
   }
 }

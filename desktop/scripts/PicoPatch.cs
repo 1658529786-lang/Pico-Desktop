@@ -46,11 +46,15 @@ internal static class PicoPatch {
     }
     static string Message(string reason){
         switch(reason){
+          case "parallel":return "已有安装程序正在更新此目录。完成后会自动释放，请勿重复启动。";
+          case "permission":return "Windows 不允许写入安装目录。请检查当前用户的修改权限和安全软件记录。";
+          case "working":return "当前任务或设备尚未释放，安装已停止。请先在 Pico 任务中心检查保存状态。";
+          case "rollback":return "Windows 未能还原安装文件。已保留新旧目录，请保留现场并联系维护人员。";
           case "busy":
             if(!String.IsNullOrEmpty(held))return held.StartsWith("Pico (PID ")?
                 "请在系统托盘中退出 "+held+"，再运行此升级程序。任务和设置会保留。":
                 held+" 仍在使用需要替换的文件。请保存工作并在原入口结束该操作，再重新打开升级程序。";
-            return "仍有安装文件被占用，请等待其他更新或测试工作结束后重试。";
+            return "Pico 已退出并自动重试，仍有文件被占用。已保留原版本，请检查其他正在使用此安装目录的程序。";
           case "network":return "无法下载所需文件。请检查网络和代理，重新打开更新程序可继续下载。";
           case "space":return "磁盘空间不足，请清理可用空间后再试。";
           case "location":return "未找到可升级的 Pico。首次安装请下载 Windows x64 完整安装包（Full.exe）。";
@@ -67,6 +71,7 @@ internal static class PicoPatch {
         if(p.Length!=2||!Int32.TryParse(p[0],out n)||n<0||n>100)return;
         string message="正在准备更新";
         switch(p[1]){
+            case "pause":message="正在保存进度并释放本机组件";break;
             case "compare":message="正在核对本机文件";break;
             case "download":message="仅下载变更内容";break;
             case "stage":message="正在复用已安装组件";break;
@@ -79,9 +84,13 @@ internal static class PicoPatch {
         Application.DoEvents();
     }
     static PicoLocks users;
+    static PicoLocks.Gate gate;
     static string held;
     static bool Install(string root,string store,bool isolated){
         string app=Path.Combine(root,"app"),src=Path.Combine(app,"rt","node","node.exe");
+#if FULL
+        src=Path.Combine(store,"node.exe");
+#endif
         CheckPath(Path.GetDirectoryName(src));
         string temp=Path.Combine(store,"patch-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);CheckPath(temp);
@@ -101,7 +110,7 @@ internal static class PicoPatch {
                 failure="verify";
                 var info=new ProcessStartInfo(node,"--no-global-search-paths \""+script+"\" \""+root+"\" \""+store+"\" "+(isolated?"isolated":"installed"));
                 info.UseShellExecute=false;info.CreateNoWindow=true;info.WorkingDirectory=temp;
-                info.RedirectStandardOutput=true;info.RedirectStandardError=true;
+                info.RedirectStandardOutput=true;info.RedirectStandardError=true;info.RedirectStandardInput=true;
                 info.EnvironmentVariables.Clear();
                 foreach(string key in new[]{"SYSTEMROOT","WINDIR","SYSTEMDRIVE","TEMP","TMP","LOCALAPPDATA","APPDATA","USERPROFILE","LANG","OS"}){
                     string value=Environment.GetEnvironmentVariable(key);
@@ -110,6 +119,7 @@ internal static class PicoPatch {
                 info.EnvironmentVariables["PATH"]=Environment.SystemDirectory;
                 info.EnvironmentVariables["UV_THREADPOOL_SIZE"]="8";
                 info.EnvironmentVariables["PICO_REUSE"]=String.Join(",",users.Keep.Keys);
+                info.EnvironmentVariables["PICO_GATE"]="1";
                 using(var worker=Process.Start(info)){
                     var lines=new System.Collections.Concurrent.ConcurrentQueue<string>();
                     worker.OutputDataReceived+=(s,e)=>{if(e.Data!=null)lines.Enqueue(e.Data);};
@@ -117,7 +127,22 @@ internal static class PicoPatch {
                     worker.BeginOutputReadLine();worker.BeginErrorReadLine();
                     string line;
                     while(!worker.WaitForExit(80)){
-                        while(lines.TryDequeue(out line))Display(line);
+                        while(lines.TryDequeue(out line)){
+                            if(line!="RECHECK"){Display(line);continue;}
+                            string reply="busy";
+                            try{
+                                var live=gate.Drain();
+                                held=live.Blocker;
+                                if(gate.Pausing)reply="working";
+                                else if(held==null){
+                                    reply="ok";
+                                    foreach(var group in live.Keep.Keys)if(!users.Keep.ContainsKey(group)){
+                                        held=live.Keep[group];reply="busy";break;
+                                    }
+                                }
+                            }catch{reply="busy";}
+                            try{worker.StandardInput.WriteLine(reply);worker.StandardInput.Flush();}catch(IOException){}
+                        }
                         if(window!=null)Application.DoEvents();
                     }
                     worker.WaitForExit();
@@ -130,12 +155,22 @@ internal static class PicoPatch {
         }
     }
     [STAThread] static int Main(string[] args){
+#if FULL
+        bool isolated=args.Length==2&&args[0]=="isolated";
+        bool automatic=true;
+#else
         bool isolated=args.Length>=3&&args[0]=="/S"&&args[1]=="/NOICONS";
         bool automatic=isolated||args.Length>=2&&args[0]=="/PICOUPDATE";
+#endif
         try{
             failure="location";
             string registered=Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"InstallLocation","") as string;
+#if FULL
+            if(args.Length!=2||!isolated&&args[0]!="installed")throw new InvalidOperationException();
+            string requested="/D="+args[1];
+#else
             string requested=automatic?String.Join(" ",args,isolated?2:1,args.Length-(isolated?2:1)):"";
+#endif
             if(automatic&&!requested.StartsWith("/D=")||!automatic&&args.Length!=0)throw new InvalidOperationException();
             string root=automatic?requested.Substring(3):registered;
             CheckPath(root);
@@ -145,19 +180,40 @@ internal static class PicoPatch {
             if(!Regex.IsMatch(ini,@"(?m)^id=io\.pico\.qa\.desktop\r?$")||Regex.IsMatch(ini,@"(?im)^isolated=yes\r?$")!=isolated||
                !File.Exists(Path.Combine(root,"Uninstall.exe")))throw new InvalidOperationException();
             var prev=new Version(Regex.Match(ini,@"(?m)^version=([0-9.]+)\r?$").Groups[1].Value);
+#if FULL
+            string stage=Path.Combine(root,".pico-stage");CheckPath(stage);
+            if(!File.Exists(Path.Combine(stage,"Pico.exe"))||prev>new Version(Target)){failure="current";throw new InvalidOperationException();}
+#else
             if(prev>=new Version(Target)){failure="current";throw new InvalidOperationException();}
-            failure="busy";
+#endif
+            failure="parallel";
             bool unique;
+#if !FULL
+            bool alone;
+            using(var installer=new Mutex(true,@"Local\PicoDesktopImage-"+(isolated?"Isolated":"User"),out alone))
+#endif
             using(var mutex=new Mutex(true,@"Local\PicoDesktopPatch-"+(isolated?"Isolated":"User"),out unique)){
                 if(!unique)throw new InvalidOperationException();
-                users=PicoLocks.Check(app,false);
-                held=users.Blocker;
-                if(held!=null)throw new InvalidOperationException();
+#if !FULL
+                if(!alone)throw new InvalidOperationException();
+                if(!isolated)ShowStatus();
+#endif
+                Display("0 pause");
+                failure="permission";
+                try{gate=new PicoLocks.Gate(app);}
+                catch(IOException){if(File.Exists(Path.Combine(root,".pico-updating")))failure="parallel";throw;}
+                using(gate){
+                    failure="busy";
+                    users=gate.Drain();
+                    held=users.Blocker;
+                    if(gate.Pausing)failure="working";
+                    if(held!=null)throw new InvalidOperationException();
                 string store=automatic?Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location):
                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PicoUpdater","updates");
-                Directory.CreateDirectory(store);CheckPath(store);
-                if(!isolated)ShowStatus();
-                if(!Install(root,store,isolated))throw new InvalidOperationException();
+                    Directory.CreateDirectory(store);CheckPath(store);
+                    if(!Install(root,store,isolated))throw new InvalidOperationException();
+                }
+#if !FULL
                 if(!isolated)try{
                     using(var k=Registry.CurrentUser.OpenSubKey(Key,true)){
                         if(Same(k.GetValue("InstallLocation") as string,root)){
@@ -167,14 +223,19 @@ internal static class PicoPatch {
                     }
                 }catch{}
                 if(!automatic)try{
-                    var info=new ProcessStartInfo(Path.Combine(app,"Pico.exe")){UseShellExecute=false,WorkingDirectory=app};
+                    var info=new ProcessStartInfo(Path.Combine(app,"Pico.exe")){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(app)};
                     using(var started=Process.Start(info)){}
                 }catch{}
+#endif
                 return 0;
             }
         }catch{
+#if FULL
+            Console.WriteLine(Message(failure));
+#else
             if(!isolated)MessageBox.Show(Message(failure),"Pico · 更新",MessageBoxButtons.OK,MessageBoxIcon.Information);
-            return 20+Array.IndexOf(new[]{"verify","location","current","runtime","busy","space","network"},failure);
+#endif
+            return 20+Array.IndexOf(new[]{"verify","location","current","runtime","busy","space","network","permission","parallel","working","rollback"},failure);
         }finally{if(window!=null)window.Dispose();}
     }
 }

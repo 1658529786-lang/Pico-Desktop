@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('qa',{
   },
   window(op,payload){ipcRenderer.send('qa:window',op,payload);},
   on(name,cb) {
-    if(!['state','wide','navigate','max'].includes(name))throw new Error('Unknown subscription');
+    if(!['state','wide','navigate','max','island'].includes(name))throw new Error('Unknown subscription');
     const handle=(_e,value)=>cb(value);
     ipcRenderer.on('qa:'+name,handle);
     return ()=>ipcRenderer.removeListener('qa:'+name,handle);

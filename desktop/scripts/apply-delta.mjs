@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import {join,dirname,resolve,relative,basename,sep,isAbsolute} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {keptRuntimes,retainedFile,verifyRetained,switchImage} from '../main/switch-install.mjs';
+import {replaceInstalled,failedInstall} from './replace-installed.mjs';
+import {keptRuntimes,retainedFile,verifyRetained} from '../main/switch-install.mjs';
 import {PublicReader} from '../main/github-updates.mjs';
 import {newer,isVersion} from '../main/release.mjs';
 import {materialize,prepareDelta,cleanParts,scanFiles} from '../main/delta.mjs';
@@ -75,8 +76,7 @@ async function run(){
     fs.writeFileSync(join(stage,'.pico.ini'),ini,{flag:'wx',flush:true});
     if(readIni(stage).version!==target.version||readIni(app).version!==old.version||!canonical(root))stop();
     report(95,'replace');
-    await verifyRetained(plan,kept);
-    switchImage({app,stage,previous,kept});
+    await replaceInstalled({plan,stage,previous,kept});
     swapped=true;
   }catch(e){preserve=!!e.preserve;throw e;}
   finally{
@@ -84,16 +84,10 @@ async function run(){
   }
   if(swapped){
     report(97,'finish');
-    if(kept.size)try{discard(stage);}catch{console.log('WARN stage');}
+    if(fs.existsSync(stage))try{discard(stage);}catch{console.log('WARN stage');}
     try{discard(previous);}catch{console.log('WARN backup');}
     try{cleanParts(dir,target.version);}catch{console.log('WARN cache');}
     report(100,'done');
   }
 }
-run().catch(e=>{
-  const reason=/下载|服务器|GitHub|连接超时|ENOTFOUND|ETIMEDOUT|ECONN/.test(e.message)?'network':
-    /磁盘|ENOSPC/.test(e.message)?'space':/EPERM|EBUSY|ENOTEMPTY|EACCES/.test(e.code)?'busy':
-    e.message==='location'?'location':'verify';
-  if(e.group)console.log('LOCKED '+e.group);
-  console.log('FAILED '+reason+' '+(e.code||''));process.exitCode=1;
-});
+run().catch(failedInstall);

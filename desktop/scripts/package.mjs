@@ -9,6 +9,7 @@ import {preparePwsh} from './powershell.mjs';
 import {gzipSync} from 'node:zlib';
 import {sources,packInstaller,installerDelta} from './file-pack.mjs';
 import {fullInstallerName} from '../main/release.mjs';
+import {compileUpdate} from './compile-update.mjs';
 import {checkDelta} from '../main/file-pack.mjs';
 import {root,desktop,app,image,cache,exe,dist,rt,z7,hash,verify,version,run} from './paths.mjs';
 
@@ -39,11 +40,11 @@ const list=run(z7,['l','-ba','-slt','-sccUTF-8',runtime],{maxBuffer:80*1024*1024
 if(/^Method = .*ARM64/m.test(list))throw Error('旧缓存含安装程序不支持的 ARM64 过滤器。请用 --runtime 重新打包。');
 const paths=[...list.matchAll(/^Path = (.*)\r?\nSize = (\d+)\r?\nPacked Size = [^\n]*\nModified = [^\n]*\nAttributes = ([^\n]+)/gm)];
 const sizes=paths.filter(p=>!p[3].trim().startsWith('D')).map(([_,name,n])=>[name.trimEnd().replaceAll('\\','/'),Number(n)])
-  .filter(([path])=>!/^rt\/dms\//i.test(path)); // older build caches may contain a private adapter
+  .filter(([path])=>!/^rt\/(?:dms|Agent HUD)\//i.test(path)&&path!=='rt/THIRD-PARTY.txt'); // also filter legacy build caches
 if(sizes.length<45000||sizes.some(([p])=>!p.startsWith('rt/')||p.includes('/../')||p.includes(':')||/(?:^|\/)(?:\.env|\.npmrc|\.git|\.p12|id_rsa|auth\.json|settings\.local\.json|\.codex|\.claude)(?:\/|$)/.test(p)))throw Error('离线包清单异常，文件数 '+sizes.length);
 console.log('运行组件清单 '+sizes.length);
 const files=['Pico.exe','chrome_100_percent.pak','chrome_200_percent.pak','d3dcompiler_47.dll','dxcompiler.dll','electron_wer.dll','ffmpeg.dll','icudtl.dat','LICENSE','LICENSES.chromium.html','resources.pak','snapshot_blob.bin','v8_context_snapshot.bin','version','vk_swiftshader_icd.json','vk_swiftshader.dll','vulkan-1.dll','resources/app','locales/zh-CN.pak','locales/zh-TW.pak','locales/en-US.pak'];
-const vital=['rt/node/node.exe','rt/Agent HUD/Agent HUD.exe','rt/Agent HUD/agent-hud-engine.exe','rt/Agent HUD/agent-hud-mcp.exe',
+const vital=['rt/node/node.exe',
  'rt/frontend/.lock-sha256','rt/frontend/node_modules/typescript/lib/typescript.js','rt/frontend/node_modules/vue/package.json',
  'rt/frontend/node_modules/@vue/compiler-sfc/package.json','rt/frontend/node_modules/unocss/package.json',
  'rt/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js','rt/python/python.exe','rt/android/platform-tools/adb.exe','rt/ios/ios.exe','rt/git/cmd/git.exe','rt/jdk/bin/java.exe','rt/jdk8/bin/java.exe','rt/maven/bin/mvn.cmd',
@@ -52,7 +53,14 @@ writeFileSync(join(image,'components.gz'),gzipSync(JSON.stringify(sizes)));
 const appNames=readdirSync(app,{recursive:true,withFileTypes:true}).filter(e=>e.isFile()).map(e=>relative(image,join(e.parentPath,e.name)).replaceAll('\\','/'));
 if(appNames.some(f=>!/^resources\/app\/(?:[a-zA-Z-.]+\.json$|(?:shared|template|node_modules\/smol-toml|ui|repair|assets|main)\/)/.test(f)))throw Error('应用中存在未登记文件。');
 const shellTools=[...preparePwsh(),...prepareCodex(),...prepareOffice()];
-files.push('pwsh','codex','office');
+// Override the stale binary notice in a pre-1.1 runtime cache. It will
+// still be authenticated as a normal, independently changeable entry.
+const notice=join(image,'rt/THIRD-PARTY.txt');
+const notices=readFileSync(notice,'utf8')
+  .replace(/^Agent HUD Windows binaries .*$/m,'Provider artwork attribution and licenses are in resources/app/assets/providers/.')
+  .replace(/^Agent HUD\t/m,'Provider artwork from Agent HUD\t');
+writeFileSync(notice,notices);
+files.push('pwsh','codex','office','rt/THIRD-PARTY.txt');
 const checks=[...new Set([...vital,...appNames,...shellTools])].map(f=>[f,hash(join(image,f))]);
 const verification=`const fs=require('fs'),path=require('path'),crypto=require('crypto');
 try {
@@ -90,7 +98,8 @@ const diskKiB=sizes.reduce((sum,[,n])=>sum+kib(n),0)+files.reduce((sum,f)=>{
 console.log('展开后预计占用',diskKiB,'KiB');
 const filename=fullInstallerName(version);
 const setup=join(dist,filename),output=join(cache,'Pico-setup-'+Date.now()+'.exe');
-const defs={VER:version,INSTALLKIB:diskKiB,PLUGINS:plugs,ART:screen,APPICON:join(app,'assets','icon.ico'),PAYLOAD:packed.pack,BOOT7Z:packed.boot,OUTPUT:output};
+const repair=await compileUpdate({groups:packed.groups});
+const defs={REPAIR:repair,VER:version,INSTALLKIB:diskKiB,PLUGINS:plugs,ART:screen,APPICON:join(app,'assets','icon.ico'),PAYLOAD:packed.pack,BOOT7Z:packed.boot,OUTPUT:output};
 const script=join(cache,'pico.nsi');
 writeFileSync(script,'\uFEFF'+readFileSync(join(desktop,'scripts','installer.nsi'),'utf8'));
 console.log('生成 Windows 安装程序…');

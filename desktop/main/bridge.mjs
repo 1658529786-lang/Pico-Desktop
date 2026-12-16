@@ -15,6 +15,12 @@ async function main(){
   const home=await activeHome(inputHome);
   if(!home||!expected||!['agent','mcp','gitlab','service','appium','dms','ios','data','android'].includes(kind))throw new Error('请选择已登记的项目入口。');
   const dir=await validateProject(expected);
+  if(kind==='agent'&&args[0]==='worker-dispatch'&&args[1]==='page'){
+    if(args.length!==3||args[2]!=='-'||relative(await realpath(process.cwd()),dir))throw Error('请从原项目读取当前派单页面。');
+    const {pageCommand}=await import('./dispatch-page.mjs');
+    process.stdout.write(JSON.stringify(await pageCommand({home,root:dir,rt}))+'\n');
+    return;
+  }
   if(['mcp','gitlab'].includes(kind)&&relative(await realpath(process.cwd()),dir)!=='')
     throw Error('MCP 工作目录和所选项目不同，请在 Pico 的连接管理中更新路径。');
   const local=localTicketCommand(kind,args);

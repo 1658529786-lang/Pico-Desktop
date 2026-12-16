@@ -19,9 +19,14 @@ export function codexEnvironment(rt,config,bin,base=process.env){
   env.PATH=[dirname(bin),existsSync(join(rg,'rg.exe'))&&rg,project.PATH].filter(Boolean).join(delimiter);
   return {...env,PICO_RUNTIME_DIR:rt,PICO_WORKSPACE:config.workspace,NO_COLOR:'1'};
 }
+// Per-launch only. Never write the user's general Codex permissions or change
+// a running desktop thread that Pico does not own.
+export const codexPolicy=Object.freeze({sandbox:'danger-full-access',approvalPolicy:'never'});
+export const picoTurnPolicy=Object.freeze({approvalPolicy:codexPolicy.approvalPolicy,sandboxPolicy:Object.freeze({type:'dangerFullAccess'})});
 export function runArgs(workspace,images=[],readOnly=false,resume){
   if(resume&&(!uuid(resume)||readOnly||images.length))throw Error('无法接续这个 Codex 会话。');
-  return ['exec','--json','--color','never','--sandbox',readOnly?'read-only':'workspace-write',
+  return ['exec','--json','--color','never','--sandbox',codexPolicy.sandbox,
+    '-c','approval_policy="'+codexPolicy.approvalPolicy+'"',
     '--skip-git-repo-check','--cd',workspace,...(readOnly?['--ephemeral']:[]),
     ...images.map(file=>'--image='+relative(workspace,file)),...(resume?['resume',resume]:[]),'-'];
 }

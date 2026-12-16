@@ -34,10 +34,6 @@ main{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;scrollbar-gut
 .controls button{height:100%;width:44px;display:grid;place-content:center}
 .controls button:hover{background:var(--hover);color:var(--text)}
 .controls .close:hover{background:#c42c39;color:white}
-.overlay-toggle{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px;padding:5px 8px;border-radius:7px}
-.overlay-toggle.enabled{color:var(--body)}
-.overlay-toggle.enabled svg{color:var(--mint)}
-.overlay-toggle:hover{background:var(--hover)}
 .overview{max-width:1550px}
 .overview-grid{display:grid;grid-template-columns:minmax(0,1.52fr) minmax(314px,1fr);gap:var(--gap);align-items:start}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);padding:18px 0!important}

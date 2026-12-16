@@ -32,7 +32,7 @@ ShowUninstDetails nevershow
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${ART}"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${ART}"
 !define MUI_WELCOMEPAGE_TITLE "安装 Pico"
-!define MUI_WELCOMEPAGE_TEXT "在桌面查看设备、进程、任务和 Agent 进度。$\r$\n$\r$\n本次安装包含测试项目、自动化运行环境与 Pico HUD。个人账号和设备将在首次打开时配置。$\r$\n$\r$\n如需更新，请先退出 Pico 及从此处启动的 Pico HUD，关闭占用运行组件的进程。"
+!define MUI_WELCOMEPAGE_TEXT "在桌面查看设备、进程、任务和 Agent 进度。$\r$\n$\r$\n本次安装包含测试项目、自动化运行环境与 Pico HUD。个人账号和设备将在首次打开时配置。$\r$\n$\r$\n覆盖安装时，Pico 会保存可暂停的提测，自动释放自己的运行组件。请先保存编辑中的内容。"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择独立的应用安装目录。工作副本、个人设置和测试证据保存在用户目录中。"
 !define MUI_FINISHPAGE_TITLE "Pico 安装完成"
 !define MUI_FINISHPAGE_TEXT "第一次打开时，你可以选择使用内置测试项目，或接续已有工作目录。"
@@ -53,6 +53,7 @@ Var InApp
 
 Var Portable
 Var Previous
+Var ImageMutex
 Function SkipForUpdate
   StrCmp $InApp "yes" 0 +2
   Abort
@@ -100,6 +101,21 @@ FunctionEnd
 
 Section "Pico" install
   AddSize ${INSTALLKIB}
+  ; Own staging through cleanup, even before PicoRepair starts. A second
+  ; installer must not unpack into or remove the first installer's stage.
+  StrCpy $2 "User"
+  ${If} $Portable == "yes"
+    StrCpy $2 "Isolated"
+  ${EndIf}
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\PicoDesktopImage-$2") p .r3 ?e'
+  Pop $4
+  StrCpy $ImageMutex $3
+  ${If} $3 == 0
+    !insertmacro Fail 27 "无法准备安装目录，请检查当前用户的权限。"
+  ${EndIf}
+  ${If} $4 == 183
+    !insertmacro Fail 28 "已有安装正在进行，请保留首个安装窗口。"
+  ${EndIf}
   StrLen $0 "$INSTDIR"
   ${If} $0 > 76
   ${OrIf} $0 < 4
@@ -121,6 +137,7 @@ Section "Pico" install
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   DetailPrint "正在准备离线安装包…"
+  File /oname=PicoRepair.exe "${REPAIR}"
   File /oname=bootstrap.7z "${BOOT7Z}"
   File /oname=payload.bin "${PAYLOAD}"
   nsis7z::ExtractWithDetails "$PLUGINSDIR\bootstrap.7z" "正在准备安装… %s"
@@ -133,14 +150,13 @@ Section "Pico" install
   Goto invalid
   SetOutPath "$INSTDIR\.pico-stage"
   StrCpy $0 "missing"
-  StrCpy $1 "Pico / Node / Python / Git / Pico HUD"
+  StrCpy $1 "Pico / Node / Python / Git"
   DetailPrint "正在核验工作台与运行组件…"
   ${IfNot} ${FileExists} "$OUTDIR\Pico.exe"
   ${OrIfNot} ${FileExists} "$OUTDIR\resources\app\ui\ui.js"
   ${OrIfNot} ${FileExists} "$OUTDIR\resources\app\template\manifest.json"
   ${OrIfNot} ${FileExists} "$OUTDIR\rt\node\node.exe"
   ${OrIfNot} ${FileExists} "$OUTDIR\rt\git\cmd\git.exe"
-  ${OrIfNot} ${FileExists} "$OUTDIR\rt\Agent HUD\Agent HUD.exe"
   ${OrIfNot} ${FileExists} "$OUTDIR\rt\python\python.exe"
     Goto invalid
   ${EndIf}
@@ -154,18 +170,29 @@ Section "Pico" install
   WriteINIStr "$OUTDIR\.pico.ini" "application" "version" "${VER}"
   WriteINIStr "$OUTDIR\.pico.ini" "application" "isolated" "$Portable"
   SetOutPath "$INSTDIR"
-  ClearErrors
   ${If} $Previous == "yes"
-    Rename "$INSTDIR\app" "$INSTDIR\.pico-old"
-    IfErrors busy
-  ${EndIf}
-  ClearErrors
-  Rename "$INSTDIR\.pico-stage" "$INSTDIR\app"
-  ${If} ${Errors}
-    ${If} $Previous == "yes"
-      Rename "$INSTDIR\.pico-old" "$INSTDIR\app"
+    DetailPrint "正在保存进度并释放 Pico 组件…"
+    StrCpy $2 "installed"
+    ${If} $Portable == "yes"
+      StrCpy $2 "isolated"
     ${EndIf}
-    Goto busy
+    nsExec::ExecToStack '"$PLUGINSDIR\PicoRepair.exe" $2 "$INSTDIR"'
+    Pop $0
+    Pop $1
+    ${If} $0 == 30
+      !insertmacro Fail 30 "安装回滚未完成。新旧目录已保留，请联系维护人员。"
+    ${EndIf}
+    ${If} $0 != 0
+      Goto busy
+    ${EndIf}
+    ; The shared worker leaves only verified copies of retained runtimes here.
+    ${If} ${FileExists} "$INSTDIR\.pico-stage\*.*"
+      RMDir /r "$INSTDIR\.pico-stage"
+    ${EndIf}
+  ${Else}
+    ClearErrors
+    Rename "$INSTDIR\.pico-stage" "$INSTDIR\app"
+    IfErrors busy
   ${EndIf}
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   ${If} $Portable != "yes"
@@ -203,8 +230,20 @@ invalid:
 busy:
   SetOutPath "$INSTDIR"
   RMDir /r "$INSTDIR\.pico-stage"
-  !insertmacro Fail 16 "安装目录被占用。请先退出工作台、关联的 MCP 和随附 Pico HUD，再运行安装程序。"
+  ${If} $0 == 27
+    !insertmacro Fail 27 "Windows 未允许修改安装目录，请检查目录权限和安全软件记录。"
+  ${ElseIf} $0 == 28
+    !insertmacro Fail 28 "已有安装正在进行，请保留首个安装窗口。"
+  ${ElseIf} $0 == 29
+    !insertmacro Fail 29 "还有任务或设备未能安全暂停。请在 Pico 任务中心查看进度。"
+  ${ElseIf} $0 == 22
+    !insertmacro Fail 22 "本机版本更新，请使用相同或更高版本的安装程序。"
+  ${ElseIf} $0 == 24
+    !insertmacro Fail 24 "Pico 组件已尝试关闭。$1"
+  ${EndIf}
+  !insertmacro Fail 16 "无法切换安装目录。当前工作区和设置已保留，请检查磁盘空间或重新获取安装包。"
 complete:
+  System::Call 'kernel32::CloseHandle(p $ImageMutex)'
 SectionEnd
 
 Section "Uninstall"
@@ -221,7 +260,7 @@ Section "Uninstall"
   ClearErrors
   Rename "$INSTDIR\app" "$INSTDIR\.pico-old"
   ${If} ${Errors}
-    !insertmacro Fail 23 "当前程序正在使用，请先关闭 Pico、MCP 和随附 Pico HUD。"
+    !insertmacro Fail 23 "当前程序正在使用，请先退出 Pico 并结束正在运行的测试。"
   ${EndIf}
   RMDir /r "$INSTDIR\.pico-old"
   ${If} $Portable != "yes"

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join,relative} from 'node:path';
 import {lstat,realpath,readFile} from 'node:fs/promises';
-import {NeedsInput} from './codex-run.mjs';
+import {codexPolicy,NeedsInput} from './codex-run.mjs';
 import {connectCodex} from './codex-client.mjs';
 import {atomic,inside,scrub} from './config.mjs';
 import {localFolder} from './materials.mjs';
@@ -46,7 +46,7 @@ function verifyThread(row,id,dir,tag,section){
     section&&row.section?.id!==section)throw mismatch();
 }
 
-export function visibleRequirement({config,title,openThread,approve,connect=connectCodex}){
+export function visibleRequirement({config,title,checkThread,connect=connectCodex}){
   const cwd=config.workspace,draft='draft-'+randomUUID();
   let taskId,folder,group,previous,subject='',serial=0;
   const prep=[];
@@ -135,7 +135,7 @@ export function visibleRequirement({config,title,openThread,approve,connect=conn
   }
   async function invoke(options){
     const {signal,prompt,images=[],progress,readOnly=false,resume,chatRole,chatLabel,routine}=options;
-    if(typeof openThread!=='function'||!same(options.cwd,cwd))throw mismatch();
+    if(typeof checkThread!=='function'||!same(options.cwd,cwd))throw mismatch();
     const role=readOnly?'prep':chatRole;
     if(!['lead','worker','prep'].includes(role)||!taskId&&role!=='prep'||resume&&role!=='lead')throw mismatch();
     const tag=sourceFor(taskId||draft,role);
@@ -145,12 +145,12 @@ export function visibleRequirement({config,title,openThread,approve,connect=conn
       input.push({type:'localImage',path});
     }
     signal.throwIfAborted();
-    const rpc=await connect({...options,approve});
+    const rpc=await connect(options);
     const {call}=rpc;
     let early;
     try{
       await chooseGroup(call);
-      const scope={cwd,sandbox:readOnly?'read-only':'workspace-write',approvalPolicy:readOnly?'never':'on-request'};
+      const scope={cwd,...codexPolicy};
       let id=resume;
       const label=role==='lead'?'主会话':role==='prep'?'材料与环境 '+(++serial):nameOf(chatLabel,config)||'执行会话';
       if(id){
@@ -161,7 +161,10 @@ export function visibleRequirement({config,title,openThread,approve,connect=conn
         const loaded=await call('thread/resume',{...scope,threadId:id,excludeTurns:true});
         verifyThread(loaded?.thread,id,cwd,tag,group.sectionId);
       }else{
-        const started=await call('thread/start',{...scope,ephemeral:false,threadSource:tag});
+        const start={...scope,ephemeral:false,threadSource:tag};
+        if(readOnly&&options.reader)start.dynamicTools=[options.reader.spec];
+        if(role==='worker'&&options.browserAccess&&options.pageTool)start.dynamicTools=[options.pageTool.spec];
+        const started=await call('thread/start',start);
         id=started?.thread?.id;
         verifyThread(started?.thread,id,cwd,tag);
         const name=label+' · '+nameOf(group.name,config);
@@ -181,7 +184,7 @@ export function visibleRequirement({config,title,openThread,approve,connect=conn
       await save();
       signal.throwIfAborted();
       progress({threadId:id,section:group.name,chatLabel:label});
-      try{await openThread(id);}catch{
+      try{await checkThread(id);}catch{
         throw new NeedsInput('请安装并打开 Codex 桌面端，再从原任务继续。会话已归组，本轮尚未发送。','version');
       }
       options.checkpoint?.();signal.throwIfAborted();

@@ -1,3 +1,4 @@
+import {HudSettings} from './hud.jsx';
 import React,{useEffect,useState} from 'react';
 import {Activity,ArrowRight,ArrowUpRight,BookOpen,ChartColumn,Check,ChevronRight,CircleAlert,ClipboardCheck,Clock,Code2,Copy,Download,ExternalLink,Fingerprint,Folder,History,Inbox,Link,MessagesSquare,MessageSquareText,PanelTop,PlugZap,RefreshCw,Send,Settings2,ShieldCheck,SquareTerminal,Workflow,Zap} from 'lucide-react';
 import {api,win,cn,useApp,format,short,percent,fmtTime,ago,elapsed,active,channel,labelStatus,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Toggle,SearchBox,Select,Field,Bar,Ring,Modal,useRequest,Provider,Breakdown,LabelValue,Pager,TextResult,CopyBtn} from './core.jsx';
@@ -11,7 +12,7 @@ function Sessions(){
   const [q,query]=useState(''),[scope,set]=useState('recent'),[offset,page]=useState(0),[source,choose]=useState('');
   const req=useRequest(()=>api('agent.sessions',{scope,search:q,offset,source}),[scope,q,offset,source,Math.floor((s.checkedAt||Date.now())/30000)],{delay:q?270:50,keep:true});
   const rows=req.data?.items||[], total=req.data?.total;
-  const sources=s.agent.providers.map(p=>[p.id,providerName(p.id,p.name)]);
+  const sources=s.agent.providers.filter(p=>p.enabled!==false).map(p=>[p.id,providerName(p.id,p.name)]);
   useEffect(()=>page(0),[q,scope,source]);
   return <Card className="tight">
     <div className="row filter-row inside"><SearchBox value={q} onChange={query} placeholder="搜索会话、项目或模型"/><div className="spacer"/>
@@ -25,15 +26,15 @@ function Sessions(){
       <span><Status value={r.state} plain/></span>
       <span className="context-meter">{r.context!=null?<><Bar color={r.context>80?'amber':'blue'} value={Math.min(100,r.context)}/>{format(r.context)}%</>:'—'}</span>
       <span title={format(r.tokens)}>{short(r.tokens)}</span><span title={fmtTime(r.at,true)}>{ago(r.at)}</span><ChevronRight size={14}/></button>)}</div>
-      <Pager total={total} limit={50} offset={offset} change={page}/></>:<Empty icon={History} title={req.busy?'正在读取会话…':'没有匹配的会话'} desc="可在插件设置中管理会话来源和索引。"/>}
+      <Pager total={total} limit={50} offset={offset} change={page}/></>:<Empty icon={History} title={req.busy?'正在读取会话…':'没有匹配的会话'} desc="在 HUD 设置中可以选择会话来源，或切换到全部历史。"/>}
   </Card>;
 }
 function Usage(){
-  const {state:{agent}}=useApp();
-  const [range,change]=useState('24h'),[provider,choose]=useState('');
+  const {state:{agent,config}}=useApp();
+  const [range,change]=useState(config.hud?.range||'24h'),[provider,choose]=useState('');
   const req=useStats(range,provider);
   const r=req.data;
-  const sources=agent.providers.map(p=>[p.id,providerName(p.id,p.name)]);
+  const sources=agent.providers.filter(p=>p.enabled!==false).map(p=>[p.id,providerName(p.id,p.name)]);
   const delta=r?.previous!=null?r.total-r.previous:null;
   return <>
     <Card className="usage-detail">
@@ -54,46 +55,46 @@ function Usage(){
   </>;
 }
 function Quotas(){
-  const {state:{agent},act}=useApp();
+  const {state:{agent,config}}=useApp();
   const list=new Set([...agent.providers.map(p=>p.id),...agent.accounts.map(a=>a.provider),...agent.quotas.map(q=>q.vendor),...agent.billing.map(b=>b.vendor)]);
-  return <><div className="quota-grid">{[...list].filter(Boolean).map(id=>{
+  if(![...list].some(id=>id&&!config.hud?.hiddenSources?.includes(id)))return <Card><Empty title="暂无账号额度" desc="使用已授权的客户端后，本机可用的额度记录会显示在这里。"/></Card>;
+  return <><div className="quota-grid">{[...list].filter(id=>id&&!config.hud?.hiddenSources?.includes(id)).map(id=>{
     const p=agent.providers.find(p=>p.id===id),accounts=agent.accounts.filter(a=>a.provider===id),billing=agent.billing.filter(b=>b.vendor===id);
     const qs=agent.quotas.filter(q=>q.vendor===id);
     return <Card key={id}><div className="row"><Provider id={id} size={23}/><h3>{providerName(id,p?.name)}</h3><span className="spacer"/><span className="sub">{p?.sessions??0} 个会话</span></div>
     {!!accounts.length&&<div className="tag-line">{accounts.map((a,i)=><span className={cn('tag',a.stale?'amber':a.current?'mint':'dim')} key={i}>{a.plan||'已接入'}{a.current?' · 当前':''}{a.stale?' · 待刷新':''}{a.resetCredits?' · '+a.resetCredits+' 次重置':''}</span>)}</div>}
     {qs.map((q,i)=><div className="quota" key={i}>
-      <div className="row"><b>{q.label||'用量'}</b><span className="spacer"/><small>{q.reset?fmtTime(q.reset,true)+' 重置':''}</small><span className={q.used>=85?'amber':'mint'}>{q.used==null?'—':'已用 '+format(q.used)+'%'}</span></div>
+      <div className="row"><b>{q.label||'用量'}</b><span className="spacer"/><small>{(q.status==='stale'?'上次记录 · ':'')+(q.reset?fmtTime(q.reset,true)+' 重置':'')}</small><span className={q.used>=85?'amber':'mint'}>{q.used==null?'—':'已用 '+format(q.used)+'%'}</span></div>
       <Bar size={5} color={q.used>=85?'amber':'mint'} value={Math.min(100,q.used||0)}/></div>)}
     {billing.map((b,i)=><LabelValue label={b.label||'积分'} key={i}><b>{format(b.amount)} {b.currency}</b>{b.reset&&<small>　{fmtTime(b.reset,true)} 重置</small>}</LabelValue>)}
     {!qs.length&&!billing.length&&<p>此来源尚无额度记录。</p>}
     </Card>;
-  })}</div><Note>数据来自本机 Pico HUD。账号授权、刷新策略和显示偏好可在插件设置中管理。</Note></>;
+  })}</div><Note>仅显示本机可用的额度记录。用量可能有延迟，未定价部分不计入费用。</Note></>;
 }
 export function Agents({route}){
-  const {state:s,go,open,act,notify}=useApp();
-  const [tab,set]=useState(route.tab||'sessions');
-  const a=s.agent;
+  const {state:s,open,act,pref}=useApp(),a=s.agent,c=s.config;
+  const [tab,set]=useState(route.tab||(!c.agentHud?'display':'sessions'));
   useEffect(()=>{
-    const item=route.hudSession&&a.sessions.find(s=>s.id===route.hudSession);
+    const item=route.hudSession&&a.sessions.find(row=>row.id===route.hudSession);
     if(item)open('session',{session:item});
   },[route.hudSession]);
-  const launch=async()=>{const msg=await act('agent.open');if(msg)notify(msg);};
-  const reconnect=async()=>{if(await act('agent.reconnect'))notify('已连接 Pico HUD');};
-  const status=a.connecting?'正在连接 Pico HUD':a.reason==='permission'?'请检查 HUD 工具权限':a.reason==='missing'?'找不到会话程序':'暂未连接 Pico HUD';
-  return <Page title="Pico HUD" extra={<><Btn icon={PanelTop} onClick={()=>win('hud')}>打开悬浮面板</Btn>
-    <Btn icon={MessagesSquare} primary disabled={!a.online} onClick={()=>open('relay')}>会话交接</Btn></>}>
-    {a.online?<><Card className="agent-top">
-      <div className="row"><div className="provider-stack">{a.providers.slice(0,5).map(p=><div key={p.id} title={p.name}><Provider id={p.id} size={21}/></div>)}</div>
-        <div className="grow"><b>Pico HUD 已连接</b><div className="sub">{a.indexing?'正在建立索引':'最近更新 '+fmtTime(a.at)} · {a.providers.length} 个来源</div></div></div>
+  const sources=a.providers.filter(p=>p.enabled!==false);
+  return <Page title="Pico HUD" extra={<>
+    <div className="row hud-toggle"><span>桌面灵动岛</span><Toggle title="桌面灵动岛" value={c.overlay} onChange={overlay=>pref({overlay})}/></div>
+    <Btn icon={MessagesSquare} primary disabled={!a.online} onClick={()=>open('relay')}>会话交接</Btn>
+  </>}>
+    {a.online&&<Card className="agent-top">
+      <div className="row"><div className="provider-stack">{sources.slice(0,5).map(p=><div key={p.id} title={p.name}><Provider id={p.id} size={21}/></div>)}</div>
+        <div className="grow"><b>本机会话</b><div className="sub">{a.indexing?'正在建立索引':'最近更新 '+fmtTime(a.at)} · {sources.length} 个来源</div></div></div>
       <Breakdown items={[[ '正在工作',a.sessions.filter(s=>s.state==='running').length,'mint'],['待授权',a.approvals,a.approvals?'amber':''],['近期会话',a.sessions.length]]}/>
-    </Card>
-    <div className="row filter-row"><Tabs options={[['sessions','会话'],['stats','用量统计'],['quota','账号与额度']]} value={tab} onChange={set}/><span className="spacer"/>
-    <button className="link" onClick={()=>open('codex')}>Codex 项目接入 <ArrowUpRight size={14}/></button></div>
-    {tab==='sessions'?<Sessions/>:tab==='stats'?<Usage/>:<Quotas/>}</>:<Card>
-      <Empty icon={Activity} title={s.config.agentHud?<span role="status">{status}</span>:'尚未启用 Pico HUD'} desc={a.message||'连接后即可查看会话、用量和账号额度，或向其他会话交接任务。'}>
-        <Btn icon={Settings2} onClick={()=>go('settings',{tab:'agent'})}>连接设置</Btn>{s.config.agentHud&&<Btn primary icon={RefreshCw} busy={!!a.connecting} onClick={reconnect}>{a.connecting?'连接中…':'重新连接'}</Btn>}</Empty></Card>}
-    <div className="row footnote wrap"><button className="link" disabled={a.connecting} onClick={launch}><Settings2 size={14}/>插件与设置 <ArrowUpRight size={13}/></button><span className="spacer"/>
-    <button className="link" onClick={()=>act('site',{id:'agent'})}>第三方组件与许可 <ExternalLink size={12}/></button></div>
+    </Card>}
+    <div className="row filter-row"><Tabs options={[['sessions','会话'],['stats','用量统计'],['quota','账号与额度'],['display','HUD 设置']]} value={tab} onChange={set}/>
+      <span className="spacer"/><button className="link" onClick={()=>open('codex')}>Codex 项目接入 <ArrowUpRight size={14}/></button></div>
+    {tab==='display'?<HudSettings/>:a.online?(tab==='sessions'?<Sessions/>:tab==='stats'?<Usage/>:<Quotas/>):<Card>
+      <Empty icon={Activity} title={c.agentHud?'读取本机会话':'会话显示已关闭'} desc={a.message||(c.agentHud?'正在读取本机会话索引。':'在 HUD 设置的「会话来源」中开启，桌面灵动岛可独立显示任务。')}>
+        <Btn icon={Settings2} onClick={()=>set('display')}>HUD 设置</Btn>
+        {c.agentHud&&<Btn icon={RefreshCw} onClick={()=>act('agent.reconnect')}>刷新会话</Btn>}</Empty></Card>}
+    <div className="row footnote wrap"><span className="spacer"/><button className="link" onClick={()=>act('site',{id:'agent'})}>第三方组件与许可 <ExternalLink size={12}/></button></div>
   </Page>;
 }
 export function SessionDetail({session}){
@@ -101,7 +102,7 @@ export function SessionDetail({session}){
   return <Modal title={r.name} subtitle={r.project} width={570} footer={<>
     <CopyBtn text={r.id} label="复制会话 ID"/><span className="spacer"/>
     {r.sameProject&&r.source==='codex'&&<Btn icon={Send} onClick={()=>open('codex',{target:r.id})}>交给此会话</Btn>}
-    {r.jump?<Btn icon={ArrowUpRight} primary onClick={()=>act('agent.jump',{id:r.id})}>打开会话</Btn>:<Btn icon={ArrowUpRight} onClick={()=>act('agent.open')}>插件设置</Btn>}</>}>
+    {r.jump?<Btn icon={ArrowUpRight} primary onClick={()=>act('agent.jump',{id:r.id})}>打开会话</Btn>:null}</>}>
     <div className="row"><Provider id={r.source}/><b>{r.client||providerName(r.source)}</b><span className="sub">{r.model}</span><span className="spacer"/><Status value={r.state}/></div>
     <Breakdown items={[['总 Tokens',short(r.tokens)],['上下文',r.context==null?'—':format(r.context)+'%','mint'],['已定价预估',dollars(r.cost)]]}/>
     <LabelValue label="最近活动">{fmtTime(r.at,true)}</LabelValue>
@@ -143,7 +144,7 @@ export function Codex({target}){
         {link.repairable?<Btn small icon={PlugZap} busy={pending==='repair'} disabled={!!pending} onClick={()=>perform('repair')}>修复接入…</Btn>:
           <Btn small icon={PlugZap} busy={pending==='link'} disabled={!!pending} onClick={()=>perform('link',{on:!link.linked})}>{link.stale?'更新路径':link.linked?'移除接入':'接入项目 MCP'}</Btn>}</div>
       {link.backup&&<div className="row wrap"><small className="sub">{link.repaired?'已按当前电脑和项目更新路径，请重新载入 Codex。':'修改前已保留原配置。'}</small><button className="link" onClick={()=>act('codex.backup')}>查看备份 <Folder size={13}/></button></div>}
-      {pending==='check'?<div className="project-check sub" role="status">正在检查项目权限、受限沙箱和两个本机通道…</div>:checks&&<div className="project-check selectable" aria-live="polite">
+      {pending==='check'?<div className="project-check sub" role="status">正在核对项目目录、Codex 提测权限和两个本机通道…</div>:checks&&<div className="project-check selectable" aria-live="polite">
         {checks.map(row=><div key={row.name}><span className="row"><Dot kind={row.ok===null?'muted':row.ok?'mint':'amber'}/>{row.name}</span><span className={row.ok===false?'amber':'sub'}>{row.detail}{row.log&&<small>日志 · {row.log}</small>}</span></div>)}
       </div>}</div>
     {link.error&&<Note kind="amber">{link.error}</Note>}
@@ -159,7 +160,7 @@ export function Codex({target}){
   </Modal>;
 }
 export function Relay({text='',prefer=''}){
-  const {open,act,state:s}=useApp();
+  const {open,act,notify,dismiss,go,state:s}=useApp();
   const cc=prefer==='claude';
   const req=useRequest(()=>api('agent.targets'),[s.config.workspace],{disabled:!s.agent.online});
   useEffect(()=>{
@@ -177,7 +178,8 @@ export function Relay({text='',prefer=''}){
     wait(true);
     try{
       const jobId=await act('agent.route',{id:selected.id,text:body,whitebox:cc});
-      if(jobId)open('job',{id:jobId});
+      if(jobId?.queued){dismiss();notify('已加入所选 Codex 会话');}
+      else if(jobId)open('job',{id:jobId});
     }finally{wait(false);}
   };
   return <Modal icon={MessagesSquare} title={cc?'交给 Claude Code':'跨 Agent 交接'} subtitle={cc?'Codex CLI 将通过 Pico HUD 转交已核对的仓库和问题':'由真实的 Codex 会话通过 Pico HUD 转交消息'} width={675} footer={<>
@@ -187,9 +189,9 @@ export function Relay({text='',prefer=''}){
     {rows.length?<div className="target-list">{rows.map(r=><button className={cn('row',r.id===current&&'selected')} key={r.id} onClick={()=>choose(r.id)} disabled={r.reachable===false} title={r.reason||r.id}>
       <div className="grow"><strong className="ellipsis">{r.name}</strong><div className="sub ellipsis">{[r.client,r.project,r.id.slice(-8)].filter(Boolean).join(' · ')}</div></div>
       {r.id===current?<Check size={17} className="mint"/>:<span className="sub">{r.reachable===false?'不可达':labelStatus(r.state)}</span>}</button>)}</div>:
-      <Empty compact title={req.busy||s.agent.connecting?'正在查询可达会话…':cc?'未找到 Claude Code 会话':'没有匹配的接收方'} desc={req.error||(cc?'交接内容保留在本窗口。请确认 Claude Code 已开启消息接收。':'请检查 Pico HUD 的消息设置，启动目标 Agent 并允许接收消息。')}>
+      <Empty compact title={req.busy||s.agent.connecting?'正在查询可达会话…':cc?'未找到 Claude Code 会话':'没有匹配的接收方'} desc={req.error||(cc?'交接内容保留在本窗口。请确认 Claude Code 已开启消息接收。':'请先在当前项目打开 Codex 会话，或核对接收方的消息授权。')}>
       {!s.agent.online&&s.config.agentHud&&<Btn small icon={RefreshCw} busy={s.agent.connecting} onClick={()=>act('agent.reconnect')}>重新连接</Btn>}
-      <Btn small icon={ArrowUpRight} onClick={()=>act('agent.open')}>插件与设置</Btn></Empty>}
+      <Btn small icon={ArrowUpRight} onClick={()=>go('agents',{tab:'display'})}>HUD 设置</Btn></Empty>}
     <Field label="交接内容" info={<small>请先检查敏感信息</small>}><textarea rows="6" aria-label="交接内容" value={body} onChange={e=>write(e.target.value)} maxLength={9000} placeholder="交代目标、范围、证据和期望的回执…"/></Field>
     <Note>确认后，Pico 会在后台调用 Codex 核对接收方并排队发送一次。可在本地执行记录中查看结果。</Note>
   </Modal>;

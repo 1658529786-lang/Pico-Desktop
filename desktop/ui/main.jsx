@@ -1,9 +1,9 @@
 import {DeviceView,DeviceHelp,DeviceReview} from './devices.jsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity,ArrowRight,ArrowUpRight,BookOpen,Boxes,ChartNoAxesCombined,Check,CheckCircle2,ChevronDown,ChevronRight,CircleAlert,Command,Copy,Files,Folder,FolderOpen,GitFork,Grid2X2,Home,LayoutDashboard,Layers,Library,LibraryBig,ListChecks,MessagesSquare,Minus,MonitorSmartphone,PanelLeft,PanelTop,PanelsTopLeft,Pin,Plus,Power,RefreshCw,Search,Settings2,Square,SquareTerminal,X} from 'lucide-react';
+import {Activity,ArrowRight,ArrowUpRight,BookOpen,Boxes,ChartNoAxesCombined,Check,CheckCircle2,ChevronDown,ChevronRight,CircleAlert,Command,Copy,Files,Folder,FolderOpen,GitFork,Grid2X2,Home,LayoutDashboard,Layers,Library,LibraryBig,ListChecks,MessagesSquare,Minus,MonitorSmartphone,PanelLeft,PanelsTopLeft,Pin,Plus,Power,RefreshCw,Search,Settings2,Square,SquareTerminal,X} from 'lucide-react';
 import {api,win,cn,AppContext,useApp,fmtTime,ago,active,envNames,Dot,Spinner,Btn,AppLogo,AppVersion,Status,Modal,SearchBox,Empty,Note} from './core.jsx';
-import {Overview,Mini} from './overview.jsx';
+import {Overview} from './overview.jsx';
 import {Welcome,Settings} from './settings.jsx';
 import {Tasks,TaskDetail,JobDetail,Intake} from './tasks.jsx';
 import {KnowledgeReview} from './knowledge.jsx';
@@ -11,7 +11,7 @@ import {System,Tools,ToolView,Cases,CaseView} from './project.jsx';
 import {Agents,SessionDetail,Relay,Codex} from './agents.jsx';
 import {Repos,BranchPicker,CommitDetail,Brief} from './repos.jsx';
 import {Team,NoteEditor,Submission} from './team.jsx';
-import {PicoHud} from './hud.jsx';
+import {Mini} from './hud.jsx';
 import {Guide} from './guide.jsx';
 import {Conversations} from './conversations.jsx';
 import './ui.css';
@@ -38,7 +38,6 @@ function Controls(){
 }
 function TitleBar(){
   const {state:s,pref,act,notify,go}=useApp(),[busy,wait]=useState(false);
-  const overlay=s.config.overlay;
   const refresh=async()=>{
     wait(true);
     try{if(await act('refresh'))notify('已刷新任务、设备和会话');}finally{wait(false);}
@@ -48,8 +47,7 @@ function TitleBar(){
     <Btn small ghost icon={RefreshCw} title="刷新数据" aria-label="刷新数据" busy={busy} onClick={refresh}/>
     <span className="spacer"/>
     {s.updates?.available&&<button className="link accent update-badge" title="查看软件更新" onClick={()=>go('settings',{tab:'updates'})}><Dot/>{s.updates.state==='ready'?'更新到':'发现新版'} {s.updates.available}</button>}
-    <button className={cn('overlay-toggle',overlay&&'enabled')} aria-pressed={overlay} title={overlay?'隐藏桌面进度':'显示桌面进度'} onClick={()=>pref({overlay:!overlay})}><PanelTop size={15}/>桌面进度</button>
-    <i/><Controls/></div>;
+    <Controls/></div>;
 }
 function Sidebar({page}){
   const {state:s,go,open,act}=useApp();
@@ -130,13 +128,18 @@ function App(){
   const job=async data=>{const id=await act('job',data);if(id)open('job',{id});return id;};
   useEffect(()=>{
     const off=window.qa.on('state',update);
+    const offIsland=mini?()=>{}:window.qa.on('island',()=>{
+      const child=window.open(location.href.split('#')[0]+'#mini','pico-hud');
+      if(!child)win('island-failed');
+    });
+    if(!mini)win('island-ready');
     const offNav=window.qa.on('navigate',r=>{
       if(r.page==='intake')open('intake');
       else if(r.id)open(r.job?'job':'task',{id:r.id});
       else go(r.page||'overview',r);
     });
     api('get').then(update).catch(e=>fail(e.message));
-    return()=>{off();offNav();};
+    return()=>{off();offNav();offIsland();};
   },[]);
   useEffect(()=>{
     if(mini)return;
@@ -175,4 +178,4 @@ function App(){
     <Toast toast={toast} hide={()=>push(null)}/>
   </>}</AppContext.Provider>;
 }
-createRoot(document.getElementById('root')).render(<Boundary>{location.hash==='#hud'?<PicoHud/>:<App/>}</Boundary>);
+createRoot(document.getElementById('root')).render(<Boundary><App/></Boundary>);

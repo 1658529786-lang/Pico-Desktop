@@ -5,7 +5,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {executionEnv,runtimePaths,scrub,validateProject} from './config.mjs';
 import {listening} from './system.mjs';
 import {isId,iosPort} from '../shared/schema.mjs';
-import {mergeSelection,normalizeDevices,unionDevices} from './device-review.mjs';
+import {mergeSelection,normalizeDevices,unionDevices,reviewOrderScope} from './device-review.mjs';
 import {runPrd} from './qa-run.mjs';
 import {toolArguments,projectAction,isProjectQuery} from './project-assistant.mjs';
 import {codexEnvironment,ensureLogin,invokeCodex} from './codex-run.mjs';
@@ -185,14 +185,19 @@ export class Jobs {
   async askDevices(job,control,plan,detected,progress,{saved,reconsider}){
     const previous=control.confirmedDevices,signal=control.controller.signal;
     const combined=unionDevices(previous?.detected||[],detected);
-    if(previous&&combined.every(n=>previous.detected.includes(n)||previous.needs.includes(n)))return previous;
+    if(previous&&combined.every(n=>previous.detected.includes(n)||previous.needs.includes(n))){
+      if(previous.approvedQaOrders&&!reviewOrderScope(plan,previous.note)){
+        control.confirmedDevices={...previous,approvedQaOrders:false};
+      }
+      return control.confirmedDevices;
+    }
     const prior=previous||saved;
     let choice={detected:combined,needs:mergeSelection(prior,combined),adjusted:!!prior?.adjusted,
       analysis:prior?.analysis||'',note:prior?.note||''};
     try{
       for(;;){
         signal.throwIfAborted();
-        const token=randomUUID();
+        const token=randomUUID(),qaOrders=reviewOrderScope(plan,choice.note);
         let resolve;
         const wait=new Promise(ok=>{resolve=ok;});
         control.review={token,resolve};
@@ -201,12 +206,13 @@ export class Jobs {
         let answer;
         try{
           progress({phase:'devices',role:'review',step:'等待确认测试设备',note:'确认后开始测试，暂不运行将保留任务。',
-            review:{...choice,token,extra:!!previous,subject:plan.scope?.subject,environment:plan.scope?.environment}});
+            review:{...choice,token,qaOrders,extra:!!previous,subject:plan.scope?.subject,environment:plan.scope?.environment}});
           answer=await wait;
         }finally{signal.removeEventListener('abort',abort);delete control.review;}
         if(!answer&&!signal.aborted)this.pause(job.id);
         signal.throwIfAborted();
         if(answer===true){
+          choice.approvedQaOrders=qaOrders;
           control.confirmedDevices=choice;
           return choice;
         }
