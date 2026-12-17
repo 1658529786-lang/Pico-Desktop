@@ -1,6 +1,7 @@
 import {app,BrowserWindow,dialog,clipboard,shell} from 'electron';
 import {checkEnvironment} from './environment-check.mjs';
 import {openSubmittedDocument} from './document-window.mjs';
+import {hasDesktopDocument} from '../shared/prd-links.mjs';
 import {linkFor as threadUrl} from './agents.mjs';
 import {existsSync,readFileSync} from 'node:fs';
 import {join,relative,resolve,dirname,basename,extname} from 'node:path';
@@ -720,21 +721,30 @@ export class Studio {
       const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
       // A resumed task keeps its own context. Only a fresh intake seeks a newer project.
       const workflow=id?null:await this.prepareWorkflow(c);
+      let desktopResponded=false;
       return this.jobs.prd({body,id,recovery,draftId,shelf:this.shelf,files,workflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
-        openDesktop:threadId=>{
+        openDesktop:async threadId=>{
           if(this.config!==c)throw Error('项目已切换。');
-          return this.openThread(threadId);
+          try{await this.openThread(threadId);}
+          catch{
+            if(this.config!==c)throw Error('项目已切换。');
+            throw Error('DESKTOP_PENDING');
+          }
         },
         checkThread:threadId=>{
           if(this.config!==c)throw Error('项目已切换。');
-          // The app server has already persisted and grouped the chat. Only
-          // the user's explicit "在 Codex 中打开" command may activate a window.
-          this.threadLink(threadId);
+          // A verified reply in this run proves Desktop is present even
+          // when Windows cannot resolve the optional codex:// shortcut.
+          if(!desktopResponded||!threadUrl({source:'codex',id:threadId}))this.threadLink(threadId);
         },
-        connectForIntake:!registerOnly&&!id&&!draft&&b.connectForIntake===true,
-        openDocument:(doc,signal,progress,options)=>{
+        // Run, retry and manually restored intake drafts all use the same
+        // explicit text. Do not wake a desktop chat on background recovery.
+        connectForIntake:!registerOnly&&!id&&!recovery&&hasDesktopDocument(b.text),
+        openDocument:async(doc,signal,progress,options)=>{
           if(this.config!==c)throw Error('项目已切换。');
-          return openSubmittedDocument(doc,signal,progress,options);
+          const page=await openSubmittedDocument(doc,signal,progress,options);
+          desktopResponded=true;
+          return page;
         },
         sync:()=>this.beforeAnalysis(),
         prepareMini:async request=>prepareMini({...request,refresh:async()=>{

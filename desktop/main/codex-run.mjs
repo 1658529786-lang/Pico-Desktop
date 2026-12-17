@@ -17,7 +17,8 @@ export function codexEnvironment(rt,config,bin,base=process.env){
   for(const key of Object.keys(env))if(/^(?:path|codex_thread_id)$/i.test(key))delete env[key];
   const rg=join(dirname(bin),'../codex-path');
   env.PATH=[dirname(bin),existsSync(join(rg,'rg.exe'))&&rg,project.PATH].filter(Boolean).join(delimiter);
-  return {...env,PICO_RUNTIME_DIR:rt,PICO_WORKSPACE:config.workspace,NO_COLOR:'1'};
+  return {...env,PICO_RUNTIME_DIR:rt,PICO_WORKSPACE:config.workspace,NO_COLOR:'1',
+    PICO_BROWSER_MODE:project.PICO_BROWSER_MODE,QA_BROWSER_EXECUTABLE:project.QA_BROWSER_EXECUTABLE};
 }
 // Per-launch only. Never write the user's general Codex permissions or change
 // a running desktop thread that Pico does not own.

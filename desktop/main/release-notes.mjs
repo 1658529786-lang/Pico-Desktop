@@ -1,6 +1,11 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.1.3',[
+    '粘贴需求链接后由 Codex 桌面端读取。优先复用已登录的 Chrome 或 Edge，支持定位原型页并保留提测说明。',
+    '正文已读全时，示例图片里被遮挡的无关字段不影响登记。',
+    '修复接单会话休眠和重新读取时报浏览器未连接的问题。文档权限、内容不完整和连接异常分别提示。'
+  ]],
   ['1.1.2',[
     '新增交互方式'
   ]],

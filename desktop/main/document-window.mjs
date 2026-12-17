@@ -7,7 +7,7 @@ export async function openSubmittedDocument(doc,signal,progress,options){
   const checked=submittedDocument(doc?.link);
   if(!checked||checked.type!==doc.type||doc.link!==checked.link)throw Error('INVALID_DOCUMENT');
   signal.throwIfAborted();
-  if(!options?.home||!options?.cwd)throw Error('DESKTOP_UNAVAILABLE');
+  if(!options?.home||!options?.cwd)throw Error('DESKTOP_PENDING');
   progress({step:'正在读取需求文档',note:'通过 Codex 桌面端在原浏览器核对正文和表格。'});
   return readDesktopDocument({...options,signal},checked);
 }

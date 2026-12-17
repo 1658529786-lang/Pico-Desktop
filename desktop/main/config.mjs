@@ -315,7 +315,7 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
   const inherits={PICO_RUNTIME_DIR:rt,PICO_PWSH:p.pwsh,PICO_WORKSPACE:config.workspace,ANDROID_HOME:p.sdk,JAVA_HOME:p.java,HOSPITAL_IOS_GO_IOS:p.ios,HOSPITAL_IOS_INSPECTOR_PYTHON:p.python,
     MINIAPP_MINIUM_PYTHON:p.python, PRD_SPREADSHEET_PYTHON:p.python,QA_DMS_SCRIPT:config.workspace&&existsSync(join(config.workspace,'work/dms-readonly.mjs'))?join(config.workspace,'work/dms-readonly.mjs'):p.dms,
     HOSPITAL_WHITEBOX_JAVA_HOME:p.jdk8, HOSPITAL_BFF_PNPM_TARBALL:p.pnpm,HOSPITAL_WHITEBOX_JARS:p.jars,HOSPITAL_WHITEBOX_MAVEN_HOME:p.maven,
-    HBUILDERX_HOME:p.hbuilder,QA_WECHAT_DEVTOOLS_DIR:p.wechat,QA_BROWSER_EXECUTABLE:p.chrome||p.edge,
+    HBUILDERX_HOME:p.hbuilder,QA_WECHAT_DEVTOOLS_DIR:p.wechat,
     APPIUM_MCP_NODE_MODULES:p.modules, PICO_ANDROID_HELPERS:'1', NODE_PATH:p.modules, PYTHONUTF8:'1',PYTHONDONTWRITEBYTECODE:'1',
     PYTHONNOUSERSITE:'1',LOCALE:'zh-CN',NO_COLOR:'1',APPIUM_SKIP_CHROMEDRIVER_INSTALL:'1'};
   for(const [k,v] of Object.entries(inherits)) if(v) env[k]=v;
@@ -324,17 +324,16 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
     const value=config.values[k] ?? base[k];
     if(value!==undefined && value!=='') env[k]=value;
   }
+  // Applies to every child launched by Pico, including the untyped project
+  // command and older configurations without a personal data directory.
+  // Empty paths would let legacy runners auto-discover and launch a browser.
+  env.PICO_BROWSER_MODE='codex-desktop';
+  env.QA_BROWSER_EXECUTABLE='codex-desktop:';
   if(config.personalDir){
     env.PICO_DATA_DIR=config.personalDir;
     const managedIde=join(config.personalDir,'本地数据','wechat',wechatVersion);
     if(!isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR)&&isPinnedIde(managedIde))env.QA_WECHAT_DEVTOOLS_DIR=managedIde;
     if(!kind||['agent','mcp','service'].includes(kind))env.PICO_LOGIN_MODULE=new URL('./web-login.mjs',import.meta.url).href;
-    // Old team runners discover Chrome on an empty path. An explicit desktop
-    // URI cannot resolve to a Windows executable, so they stop before launch.
-    if(['agent','mcp','service','run','resumeCase','plan'].includes(kind)){
-      env.PICO_BROWSER_MODE='codex-desktop';
-      env.QA_BROWSER_EXECUTABLE='codex-desktop:';
-    }
     env.PICO_LOCAL_STORE=join(config.personalDir,'本地数据');
     if(existsSync(join(config.personalDir,'.pico-data.json')))
       env.TEST_DATA_POOL_DIR ||= join(env.PICO_LOCAL_STORE,'test-data');

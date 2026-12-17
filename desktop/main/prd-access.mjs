@@ -18,7 +18,15 @@ const outcomes={
   METHOD:['notice','文档请求未被接受','请在原浏览器核对文档。请核对原文地址后重试。'],
   RATE:['notice','站点暂时限制请求','请稍后重试，避免连续请求。'],
   SERVER:['warn','站点服务异常','确认站点是否可用，稍后重试或提供导出文件。'],
-  BROWSER_MISSING:['notice','Codex 未连接浏览器','请在 Codex 中连接已登录的浏览器，再点「重新读取」。'],
+  BROWSER_MISSING:['notice','未找到可用的 Chrome 或 Edge 连接','在这台电脑的常用浏览器中确认 Codex 扩展已启用并连接，保留文档标签，再点「重新读取」。'],
+  DESKTOP_PENDING:['notice','Codex 桌面端未接收读取请求','请打开这台电脑的 Codex 桌面端，点「重新读取」接回原会话。无需再次粘贴链接。'],
+  DESKTOP_HOST:['notice','Codex 桌面端的浏览器工具暂不可用','请确认 Codex 桌面端正在运行，再点「重新读取」。原浏览器和登录状态可以保留。'],
+  INVALID_DOCUMENT:['notice','链接格式不完整或附带了登录参数','请用文档的分享链接替换此地址。原型链接请保留选中页面的定位信息。'],
+  DESKTOP_BUSY:['notice','桌面接单会话仍在处理上一项','已保留本次材料。上一项结束后可点「重新读取」，不需要重新登录。'],
+  DESKTOP_RECEIPT:['notice','桌面会话未返回完整的读取结果','查看 Codex 中的「Pico · 桌面接单」会话，待本次读取结束后点「重新读取」。'],
+  AXURE_PAGE:['notice','尚未核对到指定的原型页','请保留带页面定位的原型链接，确认原浏览器中显示的是目标页面，再点「重新读取」。'],
+  NO_PREVIEW:['notice','链接仅提供下载，未显示预览','点「补充材料」，用可在线预览的分享链接或原文件替换该链接，保留其他测试说明。'],
+  UNREADABLE:['notice','文档正文或图表未读完整','在原浏览器确认正文和图表已加载，再点「重新读取」。也可点「补充材料」用原文件替换链接。'],
   UNKNOWN:['notice','暂时无法判断','请在已授权的原浏览器确认能否阅读，或直接添加文件。']
 };
 export function issue(code,http){
@@ -43,6 +51,9 @@ export function hasTlsCredentialFailure(message){
 }
 export function accessFailure(message){
   const s=String(message||'').slice(0,4096);
+  if(/^(?:DESKTOP_PENDING|DESKTOP_BUSY|DESKTOP_RECEIPT|DESKTOP_HOST|AXURE_PAGE|INVALID_DOCUMENT|NO_PREVIEW|UNREADABLE|LOGIN|FORBIDDEN|TIMEOUT|TLS)$/.test(s))return issue(s);
+  if(/browser access host is unavailable|浏览器访问宿主不可用|缺少 cua_repl/i.test(s))return issue('DESKTOP_HOST');
+  if(s==='DESKTOP_UNAVAILABLE')return issue('BROWSER_MISSING');
   if(hasTlsCredentialFailure(s))return issue('TLS_CREDENTIALS');
   if(/BROWSER_UNAVAILABLE|浏览器.{0,8}(?:未接入|未连接|不可用)|未连接.{0,6}浏览器|browser unavailable/i.test(s))return issue('BROWSER_MISSING');
   if(/ERR_(?:BLOCKED_BY|ACCESS_DENIED|NETWORK_ACCESS_DENIED)|blocked by (?:policy|client|administrator)|not allowed to (?:navigate|open|access)|浏览器.{0,8}(?:拒绝|限制)|策略阻止|受策略限制/i.test(s))return issue('BROWSER_POLICY');

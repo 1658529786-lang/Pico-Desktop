@@ -6,6 +6,7 @@ import {api,cn,useApp,format,percent,fmtTime,ago,elapsed,active,channel,envNames
 import {Scope,TaskRows,TaskAvatar,ContinueCase} from './overview.jsx';
 import {subjects,envChoices} from './settings.jsx';
 import {safeReport} from './diagnostics.jsx';
+import {hasDesktopDocument} from '../shared/prd-links.mjs';
 import {Criteria,checkLabel} from './Criteria.jsx';
 import {executing,needsAction,progressState,jobStep,progressHint,dispatchSummary} from './task-progress.mjs';
 
@@ -104,8 +105,8 @@ export function Intake({reason}){
   const ready=!!files.length||!!text.trim();
   const env=envChoices.find(([id])=>id===form.environment)?.[1];
   const sheet=files.length===1&&files[0].kind==='sheet'&&!text.trim();
-  const only=files.some(f=>f.kind==='image')||/^\s*https?:\/\/\S+\s*$/i.test(text);
-  const desktopDocument=/https:\/\/(?:filelib|pms)\.tgnsz\.com\//i.test(text);
+  const desktopDocument=useMemo(()=>hasDesktopDocument(text),[text]);
+  const only=files.some(f=>f.kind==='image')||/https?:\/\/\S+/i.test(text)||text.length>250000;
   async function add(items){
     if(pending)return;
     show('');wait(true);
@@ -126,7 +127,6 @@ export function Intake({reason}){
   async function submit(registerOnly=false){
     if(pending||!ready)return;
     const body=intakeBody(form);
-    if(desktopDocument&&!registerOnly)body.connectForIntake=true;
     draft.current={...form};wait(true);
     try{const id=await job({type:registerOnly?'intake':'codexTest',body});if(id&&draft.current)draft.current.jobId=id;}finally{wait(false);}
   }
@@ -151,7 +151,7 @@ export function Intake({reason}){
         {text&&<small className="sub">{text.length} 字</small>}<kbd>Ctrl ↵</kbd>
       </div>
     </div>
-    {desktopDocument&&<Note>文档将由 Codex 在已登录的 Chrome 或 Edge 中读取。首次接入或桌面端重启后，点击运行会打开 Codex 接单会话。</Note>}
+    {desktopDocument&&<Note>点击运行后，Codex 会在已登录的 Chrome 或 Edge 中读取链接。优先使用原标签，缺页时在同一窗口打开。</Note>}
     {pending&&s.projectStatus?.busy&&<Note>正在核对团队 Skill、规则和脚本，完成后自动继续。</Note>}
     {error&&<Note kind="coral">{error}</Note>}
     {form.needsScope&&<Note kind="amber">已保留原材料。请核对主体和环境，确认后再次运行。</Note>}

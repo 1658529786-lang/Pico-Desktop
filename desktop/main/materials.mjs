@@ -59,7 +59,7 @@ function checkLinks(text){
   const links=documentLinks(text);
   if(links.some(url=>{try{return hasCredentials(new URL(url));}catch{return true;}}))
     throw Error('请使用不含凭据的需求链接，或直接上传文档。');
-  return links;
+  return links.length?documentLinks(text,{targetsOnly:true}):links;
 }
 async function officeDocument(rt,file,kind,signal){
   const folder=join(rt,'..','office'),java=join(rt,'jdk/bin/java.exe');

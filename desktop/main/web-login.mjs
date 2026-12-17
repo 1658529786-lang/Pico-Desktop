@@ -1,6 +1,5 @@
 import {constants,createPublicKey,publicEncrypt,randomUUID} from 'node:crypto';
 import {join,relative} from 'node:path';
-export {backgroundTab} from './browser-tabs.mjs';
 import {lstat,readFile,realpath,unlink,open} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {loadConfig,dpapi,hash,atomic,inside} from './config.mjs';

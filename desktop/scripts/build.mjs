@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import {deflateRawSync} from 'node:zlib';
 import {tools} from '../main/hardware.mjs';
 import {join,relative,resolve,dirname} from 'node:path';
-import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync,statSync,lstatSync,renameSync,realpathSync,unlinkSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync,statSync,lstatSync,renameSync,realpathSync,unlinkSync,cpSync} from 'node:fs';
 import {desktop,app,image,exe,root,cache,rt,hash,version,copy,run,verify} from './paths.mjs';
 if(!existsSync(exe)) throw new Error('请先构建桌面运行环境。');
 const icon=join(desktop,'assets','mark.svg');
@@ -94,14 +94,19 @@ for(const group of ['main','shared','ui','starter']){
 }
 // copy() merges with the previous build. Never ship the retired URL probes
 // from an incremental build cache.
-for(const name of ['prd-reader.mjs','prd-sandbox.mjs','dispatch-page.mjs','web-page-tool.mjs','check-browser.mjs']){
+// Retain the standalone project helpers in the checkout only. Neither CDP
+// tab creation nor legacy form automation belongs in the desktop app.
+const standalone=new Set(['browser-tabs.mjs','web-form.mjs']);
+for(const name of ['prd-reader.mjs','prd-sandbox.mjs','dispatch-page.mjs','web-page-tool.mjs','check-browser.mjs',...standalone]){
   const output=join(app,'main',name);
-  if(!existsSync(output)||existsSync(join(desktop,'main',name)))continue;
+  if(!existsSync(output)||!standalone.has(name)&&existsSync(join(desktop,'main',name)))continue;
   if(relative(realpathSync.native(image),realpathSync.native(output))!==join('resources','app','main',name)||
     !lstatSync(output).isFile())throw Error('请核对构建目录中的旧文件 '+name);
   unlinkSync(output);
 }
-for(const f of ['main','shared'])copy(join(desktop,f),join(app,f));
+const main=join(desktop,'main');
+cpSync(main,join(app,'main'),{recursive:true,filter:path=>!standalone.has(relative(main,path))});
+copy(join(desktop,'shared'),join(app,'shared'));
 writeFileSync(join(app,'shared/local-tools.mjs'),"export * from '../template/work/runtime-paths.mjs';\n");
 copy(join(desktop,'node_modules/smol-toml'),join(app,'node_modules/smol-toml'));
 copy(join(desktop,'ui/index.html'),join(app,'ui/index.html'));
