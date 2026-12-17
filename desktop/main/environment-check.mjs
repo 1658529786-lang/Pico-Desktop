@@ -1,21 +1,12 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {fileURLToPath} from 'node:url';
 import {basename,join,isAbsolute} from 'node:path';
 import {mkdtemp,readFile,writeFile,unlink,rmdir,stat} from 'node:fs/promises';
-import {runtimePaths,systemEnv,executionEnv} from './config.mjs';
+import {runtimePaths,systemEnv} from './config.mjs';
 
 const execute=promisify(execFile);
-const probe=fileURLToPath(new URL('./check-browser.mjs',import.meta.url));
 const item=(id,code,state,title,advice)=>({id,code,state,title,advice});
 const file=async path=>!!path&&!!(await stat(path).catch(()=>null))?.isFile();
-const browserProblems={
-  PLAYWRIGHT:'未能加载随包的 Playwright。请在软件更新中检查版本，必要时修复安装。',
-  BROWSER_LAUNCH:'浏览器启动失败。请检查程序路径和运行策略，或在「H5 与运营 Web」选择可用的 Chrome 或 Edge。',
-  BROWSER_PAGE:'浏览器已启动，但未能操作本地测试页。请检查浏览器的自动化限制。',
-  BROWSER_DENIED:'系统拒绝启动或控制浏览器。请向管理员核对应用运行权限和浏览器策略。',
-  BROWSER_TIMEOUT:'启动或读取页面超时。请检查浏览器是否能正常运行，再重新检测。'
-};
 const denied=e=>['EPERM','EACCES'].includes(e.code);
 async function directoryCheck(folder){
   let tmp,file;
@@ -49,44 +40,31 @@ async function codexCheck(bin,run){
       denied(e)?'本机拒绝运行 Codex。请核对程序权限。':'暂时无法确认登录状态。请在「Agent 接入」核对 CLI 或重新检测。');
   }
 }
-async function runtimeCheck({node,modules},browser,run){
-  let nodeRow;
+async function runtimeCheck({node},run){
   try{
     const {stdout}=await run(node,['--version'],4500);
     const major=/^v(\d+)\./.exec(stdout)?.[1];
     if(!major||Number(major)<24)throw Error();
-    nodeRow=item('runtime','NODE_OK','ok','任务运行环境','随包 Node.js '+major+' 启动正常。');
+    return item('runtime','NODE_OK','ok','任务运行环境','随包 Node.js '+major+' 启动正常。');
   }catch(e){
-    return [item('runtime',denied(e)?'NODE_DENIED':'NODE_MISSING','warn','任务运行环境',
-      denied(e)?'系统拒绝启动随包 Node.js，请核对应用运行权限。':'随包 Node.js 无法启动，请检查安装完整性。'),
-      item('browser','BROWSER_SKIPPED','notice','浏览器自动化','运行环境恢复后再检测浏览器。')];
+    return item('runtime',denied(e)?'NODE_DENIED':'NODE_MISSING','warn','任务运行环境',
+      denied(e)?'系统拒绝启动随包 Node.js，请核对应用运行权限。':'随包 Node.js 无法启动，请检查安装完整性。');
   }
-  if(!browser||!isAbsolute(browser)||/^\\\\/.test(browser)||!await file(browser))
-    return [nodeRow,item('browser','BROWSER_MISSING','warn','浏览器自动化','未找到可用的本机浏览器。请在「H5 与运营 Web」指定 Chrome 或 Edge。')];
-  const name=({'chrome.exe':'Chrome','msedge.exe':'Edge','chromium.exe':'Chromium'})[basename(browser).toLowerCase()];
-  if(!name)return [nodeRow,item('browser','BROWSER_CUSTOM','notice','浏览器自动化','自定义程序未自动启动。请选择可用的 Chrome、Edge 或 Chromium。')];
-  let code='PLAYWRIGHT';
-  if(await file(join(modules,'playwright/index.js'))){
-    try{
-      const {stdout}=await run(node,['--no-global-search-paths',probe,browser],18000);
-      code=stdout.trim();
-    }catch(e){code=denied(e)?'BROWSER_DENIED':e.killed?'BROWSER_TIMEOUT':'BROWSER_LAUNCH';}
-  }
-  if(code==='BROWSER_OK')return [nodeRow,item('browser',code,'ok','浏览器自动化',name+' 已启动并完成本地页面操作。')];
-  if(!Object.hasOwn(browserProblems,code))code='BROWSER_LAUNCH';
-  return [nodeRow,item('browser',code,'warn','浏览器自动化',name+' · '+browserProblems[code])];
 }
 
 // All command paths come from the installed runtime or saved, trusted settings.
 // No renderer-supplied command lines, inherited project secrets or raw output.
 export async function checkEnvironment({rt,home,config,codex,signal,exec=execute,base=process.env}){
   const bins=runtimePaths(rt,base);
-  const browser=executionEnv(rt,config,base).QA_BROWSER_EXECUTABLE;
+  // This row reports the fixed browser source. Only the desktop session can
+  // tell whether an authorized page is currently available.
+  const browser=item('browser','BROWSER_DESKTOP','ok','Web 浏览器来源',
+    '仅使用 Codex 桌面端已连接的浏览器，执行时核对可用页面。');
   const env=systemEnv(base);
   delete env.CODEX_THREAD_ID;
   const run=(bin,args,timeout)=>exec(bin,args,{env:{...env,PICO_RUNTIME_DIR:rt},cwd:rt,
     windowsHide:true,timeout,signal,maxBuffer:64*1024,encoding:'utf8'});
-  const [storage,runtime,login]=await Promise.all([directoryCheck(home),runtimeCheck(bins,browser,run),
+  const [storage,runtime,login]=await Promise.all([directoryCheck(home),runtimeCheck(bins,run),
     codexCheck(config.codex||bins.codex||codex,run)]);
-  return {at:Date.now(),rows:[storage,...runtime,login]};
+  return {at:Date.now(),rows:[storage,runtime,browser,login]};
 }

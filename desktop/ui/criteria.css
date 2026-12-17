@@ -1,0 +1,27 @@
+.acceptance-checks,.check-compact,.check-detail,.check-linked{display:flex;flex-direction:column;gap:10px;min-width:0;overflow-wrap:anywhere}
+.check-tools .searchbox{flex:1 1 210px}
+.check-tools .select{flex:0 0 auto;min-width:130px}
+.check-item{border-top:1px solid var(--hair)}
+.check-item>summary{display:flex;flex-direction:column;gap:5px;padding:14px 1px;cursor:pointer;list-style:none}
+.check-heading{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:9px;line-height:1.6}
+.check-heading strong{font-size:14px;overflow-wrap:anywhere}
+.check-heading .check-number{font-size:12px;line-height:22px;font-weight:600;color:var(--mint);font-variant-numeric:tabular-nums}
+.check-heading .status{align-self:start}
+.check-compact .check-heading{align-items:center}
+.check-compact .check-heading strong{font-size:13px;font-weight:500}
+.check-preview{color:var(--body);font-size:13px;line-height:1.65}
+.check-item[open] .check-preview{display:none}
+.check-toggle{display:flex;gap:3px;align-items:center;color:var(--sub);font-size:12px;margin-left:-3px}
+.check-item[open] .check-toggle,.check-item>summary:hover .check-toggle{color:var(--mint)}
+.check-item[open] .check-toggle svg{transform:rotate(90deg)}
+.check-detail{padding:14px 16px;gap:7px;background:var(--layer);border-radius:9px;margin-bottom:16px;color:var(--body)}
+.check-detail ul{padding-left:18px;line-height:1.75;margin-bottom:4px}
+.check-detail li+li{margin-top:4px}
+.check-detail li::marker{color:var(--muted)}
+.check-linked{gap:4px;border-bottom:1px solid var(--edge);padding-bottom:9px}
+.check-linked p{color:var(--body)}
+.check-ref summary,.check-gaps summary{cursor:pointer;font-size:12px;color:var(--sub)}
+.check-ref code{display:block;padding:6px 0 0;color:var(--sub)}
+.check-gaps{padding:12px;background:var(--layer);border-radius:9px}
+.check-gaps summary{color:var(--amber)}
+.check-gaps p{margin-top:8px}

@@ -5,6 +5,7 @@ import {readFile, writeFile, mkdir, rename, stat, lstat, realpath, readdir, copy
 import {join, resolve, relative, isAbsolute, dirname, delimiter} from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
 import {homedir} from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
 import {defaults, spec, groups, validPort, isId} from '../shared/schema.mjs';
 import {wechatDirectory,hbuilderDirectory,browserCandidates,wechatVersion,isPinnedIde} from '../shared/local-tools.mjs';
 import {verifiedDir} from './note-policy.mjs';
@@ -20,13 +21,34 @@ export async function readJson(file, otherwise = null) {
   try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); }
   catch (e) { if (e.code !== 'ENOENT') throw e; return otherwise; }
 }
-export async function atomic(file, data) {
+const pendingWrites=new Map();
+// Windows may briefly deny a replacement while another process reads the
+// current snapshot. Keep the previous complete file visible throughout.
+async function replaceSnapshot(tmp,file){
+  for(let attempt=0;;attempt++){
+    try{await rename(tmp,file);return;}
+    catch(e){
+      if(process.platform!=='win32'||attempt>=8||!['EPERM','EBUSY','EACCES'].includes(e.code))throw e;
+      await delay(Math.min(10*2**attempt,160));
+    }
+  }
+}
+async function writeSnapshot(file, data) {
   await mkdir(dirname(file),{recursive:true});
   const tmp = file+'.'+randomUUID()+'.tmp';
   try {
     await writeFile(tmp, data, {flag:'wx', mode:0o600, flush:true});
-    await rename(tmp, file);
+    await replaceSnapshot(tmp,file);
   } finally { await unlink(tmp).catch(()=>{}); }
+}
+export async function atomic(file,data){
+  // A delayed progress update must never replace a newer pause or receipt.
+  const path=resolve(file),key=process.platform==='win32'?path.toLowerCase():path;
+  const previous=pendingWrites.get(key);
+  const next=previous?previous.catch(()=>{}).then(()=>writeSnapshot(path,data)):writeSnapshot(path,data);
+  pendingWrites.set(key,next);
+  try{await next;}
+  finally{if(pendingWrites.get(key)===next)pendingWrites.delete(key);}
 }
 
 // Keep both the input and the result off the command line. DPAPI is shared with
@@ -307,8 +329,12 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
     const managedIde=join(config.personalDir,'本地数据','wechat',wechatVersion);
     if(!isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR)&&isPinnedIde(managedIde))env.QA_WECHAT_DEVTOOLS_DIR=managedIde;
     if(!kind||['agent','mcp','service'].includes(kind))env.PICO_LOGIN_MODULE=new URL('./web-login.mjs',import.meta.url).href;
-    // Do not let the default installation attach to a standalone Codex QA
-    // browser. The managed browser location is independent of the drive choice.
+    // Old team runners discover Chrome on an empty path. An explicit desktop
+    // URI cannot resolve to a Windows executable, so they stop before launch.
+    if(['agent','mcp','service','run','resumeCase','plan'].includes(kind)){
+      env.PICO_BROWSER_MODE='codex-desktop';
+      env.QA_BROWSER_EXECUTABLE='codex-desktop:';
+    }
     env.PICO_LOCAL_STORE=join(config.personalDir,'本地数据');
     if(existsSync(join(config.personalDir,'.pico-data.json')))
       env.TEST_DATA_POOL_DIR ||= join(env.PICO_LOCAL_STORE,'test-data');
@@ -331,7 +357,7 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
   return env;
 }
 export function scrub(value, config) {
-  let text=String(value??'');
+  let text=String(value??'').replaceAll('找不到已配置的浏览器，请在 Pico 偏好设置中核对路径。','此脚本需要独立浏览器。请在 Codex 桌面会话中使用已授权的普通浏览器。');
   for(const [k,v] of Object.entries(config?.values || {})) if(spec.get(k)?.type==='secret'&&v) text=text.replaceAll(v,'••••');
   return text.replace(/\b(?:glpat-|sk-)[a-zA-Z0-9_.-]{6,}/gu,'••••')
     .replace(/(https?:\/\/)[^\s/@]+@/giu,'$1••••@')

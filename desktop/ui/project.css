@@ -1,5 +1,7 @@
 .filter-row{gap:12px}
 .task-filters{flex-wrap:wrap}
+.task-filters .tabs{flex-wrap:wrap}
+.task-filters .tabs button{flex-shrink:0}
 .job-item{display:flex;align-items:center;border-top:1px solid var(--hair)}
 .job-item>.task-row{border-top:0;flex:1;min-width:0}
 .job-item:has(.task-actions)>.task-row{padding-right:10px}
@@ -167,6 +169,10 @@
 .prd-options .form-grid,.prd-options .two,.prd-options .setting-row{margin-top:12px}
 .prd-notice{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--sub);line-height:1.6;margin:0}
 .prd-notice svg{flex-shrink:0;margin-top:2px}
+.parallel-progress{display:grid;gap:7px;padding:12px 14px;border:1px solid var(--edge);border-radius:11px;background:var(--layer)}
+.parallel-progress>div{display:grid;grid-template-columns:minmax(96px,auto) 1fr;gap:10px;align-items:baseline;font-size:13px}
+.parallel-progress>div+div{border-top:1px solid var(--edge);padding-top:7px}
+.parallel-progress span{overflow-wrap:anywhere;min-width:0}
 .codex-flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:14px 16px;border:1px solid var(--line);background:var(--card);border-radius:11px}
 .flow-item{display:flex;align-items:center;gap:7px;color:var(--sub);font-size:12px;white-space:nowrap}
 .flow-item>span{display:grid;place-items:center;border-radius:50%;width:22px;height:22px;border:1px solid var(--line);font-size:11px;flex:none;font-variant-numeric:tabular-nums}

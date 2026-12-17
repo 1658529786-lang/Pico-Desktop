@@ -2,7 +2,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readdir,stat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
-import {join,basename,dirname} from 'node:path';
+import {join,dirname} from 'node:path';
 import {cpus} from 'node:os';
 import {createConnection} from 'node:net';
 import {executionEnv,findBinary,powershell,runtimePaths} from './config.mjs';
@@ -155,6 +155,13 @@ export async function detect(rt,config) {
     return {path,at:(await stat(path).catch(()=>null))?.mtimeMs||0};
   }));
   const codex=config.codex||findBinary('codex.exe',...clients.sort((a,b)=>b.at-a.at).map(c=>c.path))||p.codex;
+  // The protocol handler identifies the desktop app without opening it.
+  // Browser access itself can only be checked inside the assigned chat.
+  let desktop=false;
+  if(process.versions.electron){
+    try{desktop=!!(await import('electron')).app.getApplicationNameForProtocol('codex://');}
+    catch{/* No registered desktop handler. */}
+  }
   const has=(path,...parts)=>!!path&&existsSync(join(path,...parts));
   const rows=[
     ['node','Node.js 24 · SQLite',has(p.node),'CLI、原任务和服务队列'],
@@ -165,7 +172,7 @@ export async function detect(rt,config) {
     ['android','Appium · UiAutomator2',has(env.APPIUM_MCP_NODE_MODULES,'appium-mcp/dist/index.js')&&has(env.JAVA_HOME,'bin/java.exe'),'原生自动化驱动与 Java'],
     ['ios','iOS · go-ios',has(env.HOSPITAL_IOS_GO_IOS),'需 Apple USB 驱动和手机信任'],
     ['ios','Web Inspector',has(env.HOSPITAL_IOS_INSPECTOR_PYTHON),'真机还需开启 Web 检查器，原生操作需签名 WDA'],
-    ['web','Playwright',has(p.modules,'playwright/index.js')&&has(env.QA_BROWSER_EXECUTABLE),'自动发现 Chrome 或 Edge'],
+    ['web','Codex 桌面端',desktop,'执行会话核对普通浏览器连接和原页'],
     ['mini','Minium · pytest',has(env.MINIAPP_MINIUM_PYTHON),'执行时核验脚本、版本与地域'],
     ['mini','微信开发者工具',isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR),'需登录指定版本 1.06.2504010，并打开已授权工程'],
     ['data','PowerShell 7',has(p.pwsh),'项目脚本使用随包版本，遵循本机执行策略'],
@@ -175,5 +182,5 @@ export async function detect(rt,config) {
     ['source','JDK · Maven',has(env.JAVA_HOME,'bin/javac.exe')&&has(env.HOSPITAL_WHITEBOX_MAVEN_HOME),'独立仓库按项目锁文件补齐业务依赖'],
   ];
   return {codex,items:rows.map(([id,name,ready,detail])=>({id,name,ready,detail})),
-    browser:env.QA_BROWSER_EXECUTABLE?basename(env.QA_BROWSER_EXECUTABLE):'',sdk:env.ANDROID_HOME,git:p.git};
+    browser:desktop?'Codex 桌面端':'',sdk:env.ANDROID_HOME,git:p.git};
 }

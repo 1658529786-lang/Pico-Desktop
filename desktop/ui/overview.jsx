@@ -1,6 +1,7 @@
 import React,{useState,useEffect,useMemo,useRef} from 'react';
 import {Activity,AlarmClock,ArrowDownRight,ArrowLeftRight,ArrowRight,ArrowUpRight,CheckCircle2,ChevronRight,CircleAlert,CircleCheck,Clock3,Command,Copy,Cpu,FilePlus2,FolderOpen,Layers3,ListChecks,MonitorSmartphone,PanelRight,PauseCircle,Phone,Pin,PinOff,Play,Plus,Radio,RefreshCw,ScanLine,Smartphone,Sparkles,SquareTerminal,Timer,Unplug,Waypoints,Zap} from 'lucide-react';
 import {api,win,cn,useApp,format,short,percent,fmtTime,ago,elapsed,envNames,active,activeTask,channel,labelStatus,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Bar,Ring,Provider,useRequest,AppLogo} from './core.jsx';
+import {executing,progressState,needsAction} from './task-progress.mjs';
 
 export function TaskAvatar({task,size=34}){
   const ch=task.channels?.[0];
@@ -27,12 +28,15 @@ export function TaskRows({items,compact=false}){
   const {open,state}=useApp();
   return <div className={cn('tasklist',compact&&'short')}>{items.map(t=>{
     const p=percent(t);
-    const options=t.resumeCases||[],showResume=!compact&&options.length>0;
+    const options=executing(t)?[]:t.resumeCases||[],showResume=!compact&&options.length>0;
+    const status=progressState(t),action=needsAction(t);
+    const detail=(action||executing(t)||status==='waiting')&&t.step!==labelStatus(status)&&t.step;
+    const summary=options.some(o=>o.mode!=='retry')?'等待手动登录':detail||t.kind;
     const row=<button key={t.id} className="task-row" onClick={()=>t.runningCase?open('job',{id:t.runningCase}):open('task',{id:t.id})}>
-      <TaskAvatar task={t}/><div className="grow"><strong title={t.title} className="ellipsis">{t.id===state.config.pinnedTask&&<Pin className="mint" size={12}/>} {t.title}</strong>
-      <div className="sub ellipsis"><Scope task={t}/>{!compact&&<> · {options.some(o=>o.mode!=='retry')?<span className="amber">等待手动登录</span>:t.kind}</>}</div></div>
+      <TaskAvatar task={t}/><div className="grow"><strong title={t.title} className="ellipsis">{t.id===state.config.pinnedTask&&<Pin className="mint" size={12}/>} {t.title===t.id?t.kind:t.title}</strong>
+      <div className="sub ellipsis"><Scope task={t}/>{(!compact||action)&&<> · <span title={summary} className={action?'amber':''}>{summary}</span></>}</div></div>
       {!compact&&<div className="row-progress"><Bar value={p} color={tone(t.status)} indeterminate={p===null&&active(t)}/><small>{p===null?'—':t.done+' / '+t.total}</small></div>}
-      <Status value={t.status}/><time title={fmtTime(t.at,true)}>{ago(t.at)}</time>{!showResume&&<ChevronRight className="end-chevron" size={15}/>}</button>;
+      <Status value={status}/><time title={fmtTime(t.at,true)}>{ago(t.at)}</time>{!showResume&&<ChevronRight className="end-chevron" size={15}/>}</button>;
     return showResume?<div key={t.id} className="job-item">{row}<div className="task-actions">
       <ContinueCase small task={t} option={options.length===1?options[0]:null}/></div></div>:row;
   })}</div>;
@@ -83,11 +87,11 @@ export function ProviderSummary({limit=6}){
     </div>;
   })}</div>;
 }
-function OverviewStats(){
+export function OverviewStats(){
   const {state:s,go,open}=useApp();
   const rows=s.tasks,online=s.devices.filter(d=>d.online).length;
-  const work=rows.filter(t=>t.status==='running').length+s.jobs.filter(j=>active(j)&&!j.daemon&&!rows.find(t=>t.id===j.taskId&&t.status==='running')).length;
-  const waiting=rows.filter(t=>['queued','waiting','stale'].includes(t.status)).length;
+  const work=rows.filter(executing).length+s.jobs.filter(j=>active(j)&&progressState(j)!=='waiting'&&!j.daemon&&!rows.some(t=>t.id===j.taskId&&executing(t))).length;
+  const waiting=rows.filter(t=>['queued','waiting','stale'].includes(progressState(t))).length;
   const agents=s.agent.sessions.filter(a=>a.state==='running').length;
   return <Card className="metrics">{[
     [ListChecks,'执行中',work,'mint',()=>go('tasks',{filter:'live'})],
@@ -114,8 +118,8 @@ function FocusTask(){
     <div className="card-title"><Dot kind={color} pulse={active(t)}/><h3>{pinned?'固定任务':active(t)?'当前任务':'最近任务'}</h3><span className="spacer"/>
     <Btn small ghost icon={pinned?PinOff:Pin} title={pinned?'取消固定':'固定到 Pico HUD'} onClick={()=>pref({pinnedTask:pinned?'':t.id})}/></div>
     <button className="focus-body" onClick={()=>open('task',{id:t.id})}>
-      <div className="grow"><h2 className="ellipsis" title={t.title}>{t.title}</h2>
-      <div className="row"><Status value={t.status}/><Scope task={t} full/></div>
+      <div className="grow"><h2 className="ellipsis" title={t.title}>{t.title===t.id?t.kind:t.title}</h2>
+      <div className="row"><Status value={progressState(t)}/><Scope task={t} full/></div>
       <div className="focus-step"><span className="ellipsis" title={t.step}>{t.step}</span></div></div>
       <Ring value={pct} color={color} size={83} stroke={6} busy={pct==null&&active(t)}><b>{pct===null?'—':pct}<small>{pct===null?'':'%'}</small></b></Ring>
     </button><div className="focus-foot"><span>{count}</span>{t.receipts>0&&<span> · {t.receipts} 份回执</span>}<span className="spacer"/>

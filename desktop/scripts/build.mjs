@@ -94,7 +94,7 @@ for(const group of ['main','shared','ui','starter']){
 }
 // copy() merges with the previous build. Never ship the retired URL probes
 // from an incremental build cache.
-for(const name of ['prd-reader.mjs','prd-sandbox.mjs']){
+for(const name of ['prd-reader.mjs','prd-sandbox.mjs','dispatch-page.mjs','web-page-tool.mjs','check-browser.mjs']){
   const output=join(app,'main',name);
   if(!existsSync(output)||existsSync(join(desktop,'main',name)))continue;
   if(relative(realpathSync.native(image),realpathSync.native(output))!==join('resources','app','main',name)||

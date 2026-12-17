@@ -8,14 +8,13 @@ import {NeedsInput,explainCodex,picoTurnPolicy} from './codex-run.mjs';
 import {scrub} from './config.mjs';
 import {hasTlsCredentialFailure} from './prd-access.mjs';
 import {browserQuestion,documentResponse} from './document-tool.mjs';
-import {pageResponse} from './web-page-tool.mjs';
+import {pageResponse} from './desktop-link.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 const interrupted=()=>new NeedsInput('与 Codex 的连接已断开。请先在本需求的会话中确认当前操作，再继续原任务。','retry');
 const unavailable=()=>new NeedsInput('无法创建 Codex 可见会话。请检查 Codex 桌面端和 Pico 随附的 CLI 版本。未转为后台执行。','version');
 
-export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,pageTool,chatRole}){
-  if(readOnly||!browserAccess||chatRole!=='worker')pageTool=undefined;
+export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,queueAccess=false,desktopPage}){
   signal.throwIfAborted();
   const child=spawn(bin,['app-server','--listen','stdio://'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
   const pending=new Map();
@@ -67,13 +66,13 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
   signal.addEventListener('abort',abort,{once:true});
   async function request({id,method,params:p}){
     const active=()=>!!thread&&!!turn&&p?.threadId===thread&&p.turnId===turn&&!signal.aborted&&!ended&&!closing&&!exited&&!broken&&!!settle;
-    if(method==='item/tool/call'&&readOnly&&reader&&active()&&p.tool===reader.spec.name&&p.namespace==null){
-      const result=await documentResponse(p,reader,signal);
+    if(method==='item/tool/call'&&!readOnly&&browserAccess&&desktopPage&&active()&&p.tool===desktopPage.spec.name&&p.namespace==null){
+      const result=await pageResponse(p,desktopPage,signal);
       if(active())send({id,result});
       return;
     }
-    if(method==='item/tool/call'&&pageTool&&active()&&p.tool===pageTool.spec.name&&p.namespace==null){
-      const result=await pageResponse(p,pageTool,signal);
+    if(method==='item/tool/call'&&readOnly&&reader&&active()&&p.tool===reader.spec.name&&p.namespace==null){
+      const result=await documentResponse(p,reader,signal);
       if(active())send({id,result});
       return;
     }
@@ -147,7 +146,7 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
     const done=new Promise((resolve,reject)=>{settle={resolve,reject};});
     done.catch(()=>{});
     const step=readOnly?'Codex 核对材料':'Codex 会话进行中';
-    const actions={commandExecution:'检查项目',mcpToolCall:'调用项目工具',dynamicToolCall:pageTool?'在 Pico 中查看运营页面':'在 Pico 中读取原文',webSearch:'核对来源',fileChange:'更新任务记录'};
+    const actions={commandExecution:'检查项目',mcpToolCall:'调用项目工具',dynamicToolCall:desktopPage?'接回原浏览器':'在 Pico 中读取原文',webSearch:'核对来源',fileChange:'更新任务记录'};
     listener=(method,p)=>{
       if(p?.threadId!==thread)return;
       if(!turn){
@@ -163,7 +162,7 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
         const msg=p.item.text.trim().slice(0,120000);
         if(!msg)return;
         last=msg;
-        if(!readOnly){
+        if(!readOnly&&!/^PICO_DESKTOP_TAB\s/.test(last)){
           const message=scrub(last,config);
           progress({step,note:message.replace(/\s+/g,' ').slice(0,145),message});
         }
@@ -191,7 +190,7 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
     }finally{settle=listener=awaitingTurn=null;turn=null;thread=null;}
   }
   try{
-    await call('initialize',{clientInfo:{name:'pico',title:'Pico',version},capabilities:{experimentalApi:!!(readOnly&&reader||pageTool)}});
+    await call('initialize',{clientInfo:{name:'pico',title:'Pico',version},capabilities:{experimentalApi:!!(readOnly&&reader||queueAccess)}});
     send({method:'initialized'});
     return {call,run,close};
   }catch(e){await close();throw e;}

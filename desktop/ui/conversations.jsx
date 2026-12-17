@@ -1,6 +1,7 @@
 import React,{useMemo,useState} from 'react';
 import {ArrowUpRight,ChevronDown,ChevronRight,FileText,Folder,FolderOpen,MessagesSquare,Play,RefreshCw,SquareTerminal,Workflow} from 'lucide-react';
 import {api,cn,active,ago,fmtTime,Modal,Btn,Empty,Note,Spinner,Status,useApp,useRequest} from './core.jsx';
+import {executing} from './task-progress.mjs';
 
 // Render a deliberately small Markdown subset as React text. No HTML, embedded
 // images, active links, automatic file navigation or fetches from a response.
@@ -49,12 +50,14 @@ export function Conversations({threadId,taskId}){
     [current?.threadId,current?.at,live,live?running?.note:null],{disabled:!current,keep:true,delay:180});
   const entry=chat.data?.[0]?.threadId===current?.threadId?chat.data?.[0]:null;
   const owner=current&&s.jobs.find(j=>j.type==='codexTest'&&active(j)&&j.taskId===current.taskId);
+  const claimed=current&&(executing(s.tasks.find(t=>t.id===current.taskId))||
+    rows.some(r=>r.taskId===current.taskId&&r.role==='worker'&&r.state==='running'));
   return <Modal title="Codex 会话" subtitle="按需求分组 · 当前项目" icon={MessagesSquare} width={914}
     footer={<><Btn ghost onClick={dismiss}>关闭</Btn><div className="spacer"/>
       {current?<><Btn icon={ArrowUpRight} onClick={()=>act('prd.openThread',{taskId:current.taskId,threadId:current.threadId})}>在 Codex 中打开</Btn>
       <Btn icon={FileText} onClick={()=>open('task',{id:current.taskId})}>任务详情</Btn>
       {owner?<Btn primary icon={ChevronRight} onClick={()=>open('job',{id:owner.id})}>查看进度</Btn>:
-        <Btn primary icon={Play} disabled={!!running||rows.some(r=>r.taskId===current.taskId&&r.external&&r.state==='running')} onClick={()=>job({type:'codexTest',taskId:current.taskId})}>继续提测</Btn>}</>:
+        !claimed&&<Btn primary icon={Play} disabled={!!running} onClick={()=>job({type:'codexTest',taskId:current.taskId})}>继续提测</Btn>}</>:
         <Btn primary icon={Play} onClick={()=>open('intake')}>新建提测</Btn>}</>}>
     {history.error&&<Note kind="amber">{history.error}</Note>}
     {current?<div className="conversation-split">
@@ -75,7 +78,7 @@ export function Conversations({threadId,taskId}){
               title={label(row)} className={cn('conversation-entry',current.threadId===row.threadId&&'active')} aria-current={current.threadId===row.threadId}>
               <span className="row">{row.role==='lead'?<SquareTerminal size={14}/>:row.role==='prep'?<FileText size={14}/>:<Workflow size={14}/>}
                 <b className="grow ellipsis">{label(row)}</b></span>
-              <small className="row">{row.threadId===running?.threadId||row.state==='running'?'进行中':({finished:'已结束',stale:'需核对',error:'中断',paused:'已暂停',stopped:'已停止'})[row.state]||'等待中'}
+              <small className="row">{row.threadId===running?.threadId||row.state==='running'?'执行中':({finished:'已结束',stale:'需核对',error:'中断',paused:'已暂停',stopped:'已停止'})[row.state]||'等待中'}
                 <span className="spacer"/>{ago(row.at)}</small>
             </button>)}
           </section>;

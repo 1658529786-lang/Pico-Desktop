@@ -62,6 +62,9 @@ export async function runContinuation(target,root=process.cwd()){
   checkCase(target,entry);
   const summary={cases:[{id,name:label(target.name)||label(entry.name)}]};
   if(mode==='plan')return {plan:summary};
+  if(process.env.PICO_BROWSER_MODE==='codex-desktop'&&
+    [target.executor,entry.executor,entry.selectedExecutor].some(value=>/(?:^|-)browser$/.test(value||'')))
+    throw Error('此旧用例会另开浏览器。请从「新建提测」选择 Web，由 Codex 桌面会话使用已授权的普通浏览器。');
   const chosen=entry.relatedCases?.length||platform?{...entry,relatedCases:[],
     ...(platform&&{selectedExecutor:target.executor})}:entry;
   const single={...plan,requested:[id],cases:[chosen],...(platform&&{platform})};

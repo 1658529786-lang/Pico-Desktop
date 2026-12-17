@@ -1,6 +1,7 @@
 import React,{useState,useEffect,useContext,createContext,useRef} from 'react';
 import {CircleAlert, LoaderCircle, Search, Inbox, Check, X, ChevronRight, Copy, AlertTriangle, CheckCircle2, Info, ExternalLink, Pin, ListChecks, ChevronDown} from 'lucide-react';
 import {statusLabels,channels} from '../shared/schema.mjs';
+export {active} from './task-progress.mjs';
 
 export const api=window.qa.request;
 export const win=window.qa.window;
@@ -31,7 +32,6 @@ export const elapsed=dt=>{
   const s=Math.max(0,Math.floor((Date.now()-new Date(dt))/1000));
   return s>=86400?Math.floor(s/86400)+' 天 '+Math.floor(s%86400/3600)+' 小时':s>=3600?Math.floor(s/3600)+' 时 '+Math.floor(s%3600/60)+' 分':s>=60?Math.floor(s/60)+' 分 '+s%60+' 秒':s+' 秒';
 };
-export const active=j=>['running','starting','queued','waiting'].includes(j?.state??j?.status);
 export const activeTask=s=>s.tasks.find(x=>x.id===s.config?.pinnedTask)||s.tasks.find(t=>t.status==='running')||s.tasks[0];
 export const labelStatus=s=>statusLabels[s]||({idle:'空闲',waitingForApproval:'等待授权',busy:'工作中',active:'活跃',done:'已完成',thinking:'思考中'})[s]||s||'未知';
 export const tone=s=>({running:'mint',starting:'blue',passed:'mint',finished:'mint',online:'mint',queued:'blue',blocked:'amber',

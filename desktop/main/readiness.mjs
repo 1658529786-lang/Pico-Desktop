@@ -69,10 +69,10 @@ export function readiness(needs,devices,env,config,at,taskId){
   const add=(id,level,reason)=>checks.push({id,label:platforms[id],level,reason});
   for(const id of needs||[]){
     if(['web','mini'].includes(id)){
-      const tool=env?.items?.find(r=>r.id===id&&r.name===(id==='mini'?'微信开发者工具':'Playwright'));
+      const tool=env?.items?.find(r=>r.id===id&&r.name===(id==='mini'?'微信开发者工具':'Codex 桌面端'));
       const ok=tool?.ready;
-      add(id,ok?'ok':'warn',ok?(id==='mini'?'检测到 IDE，执行前核对登录和项目':'已检测到浏览器与 Playwright'):
-        (id==='mini'?'未找到适配版本，运行时可授权下载安装':'没有发现 Edge 或 Chrome，请指定浏览器路径'));
+      add(id,ok?'ok':'warn',ok?(id==='mini'?'检测到 IDE，执行前核对登录和项目':'检测到 Codex 桌面端，执行时核对浏览器连接和原页'):
+        (id==='mini'?'未找到适配版本，运行时可授权下载安装':'未检测到 Codex 桌面端，请核对桌面应用是否已安装'));
       continue;
     }
     if(!at){add(id,'checking','正在识别设备');continue;}
@@ -121,7 +121,7 @@ export function reviewRows(needs,devices,env,config,at,taskId,locks=[]){
     const busy=tool?locks.some(l=>l.taskId!==taskId&&(id==='mini'?'wechat-miniapp'===l.role:['operations-web','patient-h5'].includes(l.role))):
       connected.length>0&&connected.every(d=>d.busy&&d.taskId!==taskId);
     const mood=busy?'busy':level==='checking'?'checking':level==='ok'||connected.length?'online':'offline';
-    const status=busy?'忙碌':mood==='checking'?'检测中':mood==='online'?(id==='mini'?'已安装':tool?'可用':'在线'):(tool?'未就绪':'离线');
+    const status=busy?'忙碌':mood==='checking'?'检测中':mood==='online'?(tool?'已安装':'在线'):(tool?'未就绪':'离线');
     const reason=busy&&tool?'其他任务正在使用此工具':id==='mini'&&level!=='ok'?'确认后复检，缺少 IDE 时需单独授权下载':row.reason;
     return {...row,label,status,mood,reason,attention:busy||level!=='ok'};
   });

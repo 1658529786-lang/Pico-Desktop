@@ -19,7 +19,7 @@ const files=['assets/mark.svg','Pico-使用指南.md','PUBLIC.md','BUILD.md','pa
   ...scripts.map(x=>'scripts/'+x),...runtime.map(x=>'runtime/'+x),...starter.map(x=>'starter/'+x)];
 const rules={
   main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:local-tools\.mjs|web-accounts\.mjs|prd-links\.mjs|hud-options\.mjs|schema\.mjs|update-key\.json)$/,
-  ui:/^(?:index\.html|[a-z][a-z0-9-]*\.(?:css|jsx))$/
+  ui:/^(?:index\.html|Criteria\.jsx|(?:criteria-model|task-progress)\.mjs|[a-z][a-z0-9-]*\.(?:css|jsx))$/
 };
 for(const [dir,re] of Object.entries(rules)){
   for(const name of fs.readdirSync(join(desktop,dir)).sort()){

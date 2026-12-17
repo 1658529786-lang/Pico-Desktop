@@ -1,6 +1,6 @@
 import React,{useState} from 'react';
 import {ArrowRight,ArrowUpRight,Check,ChevronRight,CircleAlert,Download,Ellipsis,PlugZap,RefreshCw,Settings2,ShieldCheck,Smartphone,Trash2,Usb,Wifi,Wrench,X} from 'lucide-react';
-import {api,cn,useApp,ago,fmtTime,Dot,Spinner,Btn,Card,CardTitle,Note,Empty,Toggle,Modal} from './core.jsx';
+import {api,cn,useApp,ago,fmtTime,channel,Dot,Spinner,Btn,Card,CardTitle,Note,Empty,Toggle,Modal} from './core.jsx';
 
 // These tiny illustrations share the app's stroke widths and four accent colours.
 // Each part is native vector geometry so the figures stay crisp at desktop scaling.
@@ -183,12 +183,48 @@ function InstallWechat({job}){
   </Modal>;
 }
 export function DeviceReview({job}){
-  return job.review.kind==='wechat'?<InstallWechat job={job}/>:<DeviceSelection job={job}/>;
+  return job.review.kind==='wechat'?<InstallWechat job={job}/>:<DeviceSelection key={job.review.token} job={job}/>;
 }
+const deploymentLabels={deployed:'已确认部署',merged:'已合并待部署',unmerged:'确认未合并',unknown:'无法核实'};
+function ScopeSummary({subject,environment,deployments}){
+  const [showVersions,setVersions]=useState(false);
+  const env=({qa:'QA 测试',stage:'预发',product:'生产'})[environment]||'待核对';
+  return <section className="review-scope" aria-label="本轮开测范围">
+    <div className="review-scope-title">
+      <span>主体 <b>{subject||'待核对'}</b></span>
+      <span>环境 <b>{env}</b></span>
+      {!!deployments.length&&<button type="button" aria-expanded={showVersions} onClick={()=>setVersions(!showVersions)}>
+        {showVersions?'收起版本详情':'查看版本详情'}</button>}
+    </div>
+    <div className="review-deployments" aria-live="polite">
+      {['前端','后端'].map(side=>{
+        const group=deployments.filter(row=>row?.side===side);
+        return <div key={side}><strong>{side}部署</strong>
+          {!group.length?<p className="sub">尚未识别到对应的站点或服务</p>:group.map((row,i)=>{
+            const name=row.name||channel(row.channel)||side;
+            const status=Object.hasOwn(deploymentLabels,row.status)?row.status:'unknown';
+            const label=row.label||deploymentLabels[status];
+            return <div className="review-deploy" key={i}>
+              <div className="row wrap"><span className="ellipsis grow" title={name}>{name}</span>
+                <b className={status==='deployed'?'mint':status==='unknown'?'sub':'amber'}>{label}</b></div>
+              {showVersions&&row.detail&&<small className="selectable">{row.detail}</small>}
+            </div>;
+          })}
+        </div>;
+      })}
+    </div>
+  </section>;
+}
+
 function DeviceSelection({job}){
   const {state:s,act}=useApp();
   const {items,token,subject,environment,extra,analyzing,analysis,suggested,error}=job.review;
   const [editing,edit]=useState(false),[picked,pick]=useState(job.review.needs),[note,write]=useState('');
+  const [allowOrders,allow]=useState(false);
+  const [reconnect,setReconnect]=useState(false);
+  const connectDesktop=job.review.web===true&&(job.review.linkRequired===true||reconnect);
+  const canCreate=job.review.qaOrders===true&&environment==='qa';
+  const deployments=job.deployments??job.review.deployments??[];
   const choose=id=>{
     const next=picked.includes(id)?picked.filter(p=>p!==id):
       [...picked.filter(p=>id==='phone'?!['android','ios'].includes(p):!['android','ios'].includes(id)||p!=='phone'),id];
@@ -206,18 +242,26 @@ function DeviceSelection({job}){
       return;
     }
     const refresh=approved==='refresh';wait(refresh?'refresh':approved?'yes':'no');
-    try{await act(refresh?'job.refreshDevices':'job.confirmDevices',{id:job.id,token,approved});}
+    try{
+      const data={id:job.id,token};
+      if(refresh)await act('job.refreshDevices',data);
+      else await act('job.confirmDevices',{...data,approved,approvedQaOrders:approved===true&&canCreate&&allowOrders,
+        connectDesktop:approved===true&&connectDesktop});
+    }
     finally{wait('');}
   };
-  const subtitle=[subject||task?.subject,({qa:'测试',stage:'预发',product:'线上'})[environment],task?.title?.slice(0,46)].filter(Boolean).join(' · ');
-  if(analyzing)return <Modal title="重新分析需求" icon={ShieldCheck} subtitle={subtitle} width={516} close={()=>send(false)}
-    footer={<Btn ghost onClick={()=>send(false)}>暂停任务</Btn>}>
-    <div className="row"><Spinner/>Codex 正在对照原始 PRD 和你的调整，复核任务拆解…</div>
-    <Note>复核完成后会再次请你确认。当前没有启动测试。</Note>
-  </Modal>;
-  if(editing)return <Modal title="调整测试设备" icon={Settings2} subtitle={subtitle} width={588} close={()=>edit(false)}
-    footer={<><Btn ghost onClick={()=>edit(false)} disabled={!!pending}>返回</Btn><span className="spacer"/>
-      <Btn primary icon={RefreshCw} busy={pending==='edit'} disabled={!!pending||!changed&&!error} onClick={()=>send('edit')}>重新分析</Btn></>}>
+  const subtitle=task?.title&&task.title!==task.id?task.title.slice(0,56):'请核对本次测试范围';
+  const title=analyzing?'重新分析需求':editing?'调整测试设备':job.review.change?'确认范围变更':extra?'确认新增测试设备':'确认开测范围';
+  return <Modal title={title} icon={editing?Settings2:ShieldCheck} subtitle={subtitle} width={690}
+    close={()=>editing&&!analyzing?edit(false):send(false)}
+    footer={analyzing?<Btn ghost onClick={()=>send(false)}>暂停任务</Btn>:editing?
+      <><Btn ghost onClick={()=>edit(false)} disabled={!!pending}>返回</Btn><span className="spacer"/>
+        <Btn primary icon={RefreshCw} busy={pending==='edit'} disabled={!!pending||!changed&&!error} onClick={()=>send('edit')}>重新分析</Btn></>:
+      <><Btn disabled={!!pending} ghost busy={pending==='no'} onClick={()=>send(false)}>稍后再测</Btn><div className="spacer"/>
+        <Btn disabled={!!pending} primary icon={ArrowRight} busy={pending==='yes'} onClick={()=>send(true)}>{connectDesktop?'接入 Codex 并开测':'确认并开始'}</Btn></>}>
+    <ScopeSummary subject={subject||task?.subject} environment={environment} deployments={deployments}/>
+    {analyzing?<><div className="row"><Spinner/>Codex 正在对照原始 PRD 和你的调整，复核任务拆解…</div>
+      <Note>复核完成后会显示调整后的范围。当前没有启动测试。</Note></>:editing?<>{/* Keep scope visible while editing. */}
     <div><b>选择本次需要的终端</b><p className="sub">可同时添加或移除多项。选中真机系统后，会替换「不限系统」。</p></div>
     <div className="device-choices">{choices.map(([id,label])=><button key={id} type="button" aria-pressed={picked.includes(id)} aria-label={label} onClick={()=>choose(id)} disabled={!!pending}>
       {['web','mini'].includes(id)?<ToolArt ide={id==='mini'}/>:<Phone platform={id} size={41}/>}
@@ -226,26 +270,38 @@ function DeviceSelection({job}){
     <label className="device-correction"><b>补充说明 <small className="sub">选填</small></b>
       <textarea rows={3} maxLength={1000} disabled={!!pending} placeholder="例如，微信内打开的是 H5 页面，还要用 iPhone 验证返回流程。" aria-label="设备调整说明" value={note} onChange={e=>write(e.target.value)}/></label>
     <p className="sub">Codex 会结合你的选择重新核对原始 PRD。请勿填写密码或验证码。</p>
-  </Modal>;
-  return <Modal title={extra?'确认新增测试设备':'确认测试设备'} icon={ShieldCheck} subtitle={subtitle||'请核对本次测试所需的终端'} close={()=>send(false)} width={595}
-    footer={<><Btn disabled={!!pending} ghost busy={pending==='no'} onClick={()=>send(false)}>稍后再测</Btn><div className="spacer"/>
-      <Btn disabled={!!pending} primary icon={ArrowRight} busy={pending==='yes'} onClick={()=>send(true)}>确认并开始</Btn></>}>
+    </>:<>
+    {canCreate?<fieldset className="review-orders" disabled={!!pending}>
+      <legend>本轮 QA 测试订单</legend>
+      <div>
+        <label><input type="radio" name="qaOrders" checked={!allowOrders} onChange={()=>allow(false)}/>仅用存量订单</label>
+        <label><input type="radio" name="qaOrders" checked={allowOrders} onChange={()=>allow(true)}/>可按需创建 QA 测试订单</label>
+      </div>
+      <p>{allowOrders?'优先复用已有测试数据。确实不足时，仅用测试账号和模拟通道创建必要订单。禁止真实支付、打款和发货。':'只核对已有样本，不创建订单。样本不足时保留待验项。'}
+        {allowOrders&&deployments.some(d=>d.status!=='deployed')&&'部署待核实的用例先只读核对，尚未部署的用例暂挂。'}</p>
+    </fieldset>:<div className="sub">本轮仅用已有数据，不创建订单。</div>}
+    {job.review.change&&<Note>{job.review.change}</Note>}
     {analysis&&<div className="review-analysis selectable"><b>Codex 已重新分析</b><p>{analysis}</p>
       {!!suggested?.length&&<p>还建议核对{choices.filter(([id])=>suggested.includes(id)).map(([,label])=>label).join('、')}，可在「调整设备」中补选。</p>}</div>}
     {error&&<Note kind="amber">{error}</Note>}
     <div className="row device-summary"><b>本次需要 {items.length} 类终端</b><span className="spacer"/>
       <Btn ghost small icon={Settings2} disabled={!!pending} onClick={()=>edit(true)}>调整设备</Btn>
-      <Btn ghost small icon={RefreshCw} busy={pending==='refresh'} disabled={!!pending} onClick={()=>send('refresh')}>刷新状态</Btn></div>
-    <div className="review-devices" aria-live="polite">
+      <Btn ghost small icon={RefreshCw} busy={pending==='refresh'} title="刷新设备连接状态" disabled={!!pending} onClick={()=>send('refresh')}>刷新状态</Btn></div>
+    <div className={cn('review-devices',items.length>1&&'multiple')} aria-live="polite">
       {items.map(r=><div className={cn('review-device',r.mood)} key={r.id}>
         {['web','mini'].includes(r.id)?<ToolArt ide={r.id==='mini'} offline={r.mood==='offline'}/>:<Phone platform={r.id} size={66} mood={r.mood==='checking'?'waiting':r.mood}/>}
-        <div className="grow"><b>{r.label}</b><p>{r.reason}</p></div>
-        <span className="review-status"><Dot kind={r.mood==='online'?'mint':r.mood==='busy'?'yellow':r.mood==='checking'?'muted':'coral'}/>{r.status}</span>
+        <div className="grow"><div className="row wrap"><b className="grow">{r.label}</b>
+          <span className="review-status"><Dot kind={r.mood==='online'?'mint':r.mood==='busy'?'yellow':r.mood==='checking'?'muted':'coral'}/>{r.status}</span>
+        </div><p>{r.reason}</p></div>
       </div>)}
     </div>
-    {job.review.qaOrders&&<Note>确认后可按需创建 QA 测试订单。仅限测试账号和模拟通道，不进行真实支付、打款或发货。</Note>}
+    {job.review.web&&<div className="review-connection">
+      <div>网页测试沿用桌面端已登录的 Chrome 或 Edge。{connectDesktop?'本次将打开 Codex 接单会话，后续自动复用。':'无需另开浏览器。'}</div>
+      {!job.review.linkRequired&&<label><input type="checkbox" checked={reconnect} onChange={e=>setReconnect(e.target.checked)} disabled={!!pending}/>本次重新打开 Codex 接单会话</label>}
+    </div>}
     {!items.length?<Note>当前需求未识别出专用终端。可以继续分析，后续发现新设备需求时会再提示。</Note>:
       warnings.length?<Note kind="amber">有 {warnings.length} 类终端需要留意，仍可继续。Pico 会先执行具备条件的任务，记录受阻原因。</Note>:
       <div className="row sub"><Check size={15} className="mint"/>终端已就绪。确认后，Pico 将在 Codex 对应需求分组中派发任务。</div>}
+    </>}
   </Modal>;
 }

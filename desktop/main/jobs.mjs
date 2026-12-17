@@ -5,14 +5,14 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {executionEnv,runtimePaths,scrub,validateProject} from './config.mjs';
 import {listening} from './system.mjs';
 import {isId,iosPort} from '../shared/schema.mjs';
-import {mergeSelection,normalizeDevices,unionDevices,reviewOrderScope} from './device-review.mjs';
+import {mergeSelection,normalizeDevices,unionDevices,reviewOrderScope,reviewScope,expandedReview} from './device-review.mjs';
 import {runPrd} from './qa-run.mjs';
 import {toolArguments,projectAction,isProjectQuery} from './project-assistant.mjs';
 import {codexEnvironment,ensureLogin,invokeCodex} from './codex-run.mjs';
 import {personalTask} from './case-resume.mjs';
 const guard=fileURLToPath(new URL('./stop-service.cjs',import.meta.url));
 const caseRunner=fileURLToPath(new URL('./case-resume.mjs',import.meta.url));
-const finalStates=new Set(['finished','failed','blocked','stopped','error','paused']);
+const finalStates=new Set(['finished','failed','blocked','waiting','stopped','error','paused']);
 const json=s=>{try{return JSON.parse(s);}catch{return null;}};
 export const services={
   service:{label:'提测服务',entry:'qa-service.mjs',port:18765},
@@ -150,6 +150,12 @@ export class Jobs {
       checkpoint();
       const needs=await input.deviceNeeds(plan);
       checkpoint();
+      if(context.following&&context.saved&&!control.confirmedDevices&&
+        needs.every(n=>context.saved.detected.includes(n)||context.saved.needs.includes(n))){
+        // Continue the confirmed terminal selection, never infer approval for new orders.
+        control.confirmedDevices={...context.saved,approvedQaOrders:false};
+        control.confirmedScope=reviewScope(plan,context.saved.note);
+      }
       const answer=await this.askDevices(job,control,plan,needs,progress,context);
       checkpoint();
       return answer;
@@ -172,7 +178,8 @@ export class Jobs {
         signal.removeEventListener('abort',abort);delete control.install;delete job.review;this.change();
       }
     };
-    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint,confirmDevices,authorizeIde}).then(async result=>{
+    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint,
+      pausing:()=>control.requested,confirmDevices,authorizeIde}).then(async result=>{
       if(result.state==='paused'&&!result.taskId){
         if(!input.shelf)throw Error('暂时无法保存未登记的提测。');
         result.taskId=await input.shelf.saveDraft(input);
@@ -182,43 +189,54 @@ export class Jobs {
     }).catch(e=>complete({state:'error',step:control.requested?'未能保存暂停进度':'提测中断',output:e.message,reason:'retry'}));
     return job.id;
   }
-  async askDevices(job,control,plan,detected,progress,{saved,reconsider}){
+  async askDevices(job,control,plan,detected,progress,{saved,reconsider,deployments,refreshDeployments,checkedNeeds,desktopAvailable,linkRequired}){
     const previous=control.confirmedDevices,signal=control.controller.signal;
+    const current=reviewScope(plan,previous?.note);
+    const change=expandedReview(control.confirmedScope,current);
     const combined=unionDevices(previous?.detected||[],detected);
-    if(previous&&combined.every(n=>previous.detected.includes(n)||previous.needs.includes(n))){
-      if(previous.approvedQaOrders&&!reviewOrderScope(plan,previous.note)){
+    if(previous&&!change&&combined.every(n=>previous.detected.includes(n)||previous.needs.includes(n))){
+      if(previous.approvedQaOrders&&!current.qaOrders){
         control.confirmedDevices={...previous,approvedQaOrders:false};
       }
+      control.confirmedScope={...current,targets:[...new Set([...(control.confirmedScope?.targets||[]),...current.targets])]};
       return control.confirmedDevices;
     }
     const prior=previous||saved;
     let choice={detected:combined,needs:mergeSelection(prior,combined),adjusted:!!prior?.adjusted,
       analysis:prior?.analysis||'',note:prior?.note||''};
+    if(checkedNeeds&&choice.needs.some(n=>!checkedNeeds.includes(n)))void refreshDeployments?.(choice.needs);
     try{
       for(;;){
         signal.throwIfAborted();
-        const token=randomUUID(),qaOrders=reviewOrderScope(plan,choice.note);
+        const token=randomUUID(),scope=reviewScope(plan,choice.note);
         let resolve;
         const wait=new Promise(ok=>{resolve=ok;});
-        control.review={token,resolve};
+        const web=desktopAvailable===true&&choice.needs.includes('web');
+        control.review={token,resolve,qaOrders:scope.qaOrders,web,refresh:()=>refreshDeployments?.(choice.needs)};
         const abort=()=>resolve(false);
         signal.addEventListener('abort',abort,{once:true});
         let answer;
         try{
-          progress({phase:'devices',role:'review',step:'等待确认测试设备',note:'确认后开始测试，暂不运行将保留任务。',
-            review:{...choice,token,qaOrders,extra:!!previous,subject:plan.scope?.subject,environment:plan.scope?.environment}});
+          const rows=job.deployments??deployments??[];
+          progress({phase:'devices',role:'review',step:'等待开测确认',note:'请核对测试范围、设备和部署状态。',
+            review:{...choice,token,qaOrders:scope.qaOrders,extra:!!previous,change,
+              deployments:rows,subject:scope.subject,environment:scope.environment,web,linkRequired:web&&linkRequired}});
           answer=await wait;
         }finally{signal.removeEventListener('abort',abort);delete control.review;}
         if(!answer&&!signal.aborted)this.pause(job.id);
         signal.throwIfAborted();
-        if(answer===true){
-          choice.approvedQaOrders=qaOrders;
+        if(answer===true||answer.approved===true){
+          // An ordinary start, legacy renderer, or previous selection grants no order rights.
+          choice.approvedQaOrders=answer.approved===true&&answer.approvedQaOrders===true&&scope.qaOrders&&reviewOrderScope(plan,choice.note);
+          if(web&&answer.connectDesktop===true)choice.connectDesktop=true;
+          control.confirmedScope=scope;
           control.confirmedDevices=choice;
           return choice;
         }
         progress({step:'Codex 重新分析需求',note:'正在复核设备选择与任务拆解',
           review:{...job.review,analyzing:true,needs:answer.needs}});
         choice=await reconsider(choice,answer);
+        if(refreshDeployments)void refreshDeployments(choice.needs);
       }
     }finally{delete control.review;delete job.review;this.change();}
   }
@@ -229,12 +247,19 @@ export class Jobs {
     const {resolve}=control.install;delete control.install;resolve(approved);
     return true;
   }
-  confirmDevices({id,token,approved,needs,note},edit=false){
+  refreshDeployments({id,token}){
+    const review=this.runs.get(id)?.review;
+    if(review&&review.token===token)return review.refresh?.();
+  }
+  confirmDevices({id,token,approved,approvedQaOrders=false,connectDesktop=false,needs,note},edit=false){
     const control=this.runs.get(id),job=this.items.get(id);
     if(this.draining||!job||job.finished||job.stopping||job.pausing||!control?.review||
        control.review.token!==token||!edit&&typeof approved!=='boolean')throw Error('设备确认已失效，请查看当前任务。');
     if(edit&&(typeof note!=='string'||note.length>1000||note.includes('\0')))throw Error('请输入不超过 1000 字的补充说明。');
-    const answer=edit?{needs:normalizeDevices(needs),note}:approved;
+    if(!edit&&typeof approvedQaOrders!=='boolean')throw Error('请选择本轮测试订单的使用范围。');
+    const answer=edit?{needs:normalizeDevices(needs),note}:approved&&{
+      approved:true,approvedQaOrders:control.review.qaOrders===true&&approvedQaOrders,
+      connectDesktop:control.review.web===true&&connectDesktop===true};
     const review=control.review;delete control.review;
     review.resolve(answer);
     return true;

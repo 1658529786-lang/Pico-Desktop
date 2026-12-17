@@ -54,13 +54,14 @@ export function taskView({id,requirement,report,reportAt,hasDispatches,dispatche
   const channels=new Set([...list(requirement?.criteria).map(c=>c.channel),...q.items.map(d=>d.channel),...latest.map(r=>r.channel)].filter(Boolean));
   const registered=list(requirement?.criteria);
   const planned=new Set([...list(requirement?.plan?.cases),...registered.flatMap(c=>list(c?.plan?.cases))].map(c=>c.id).filter(Boolean));
-  const active=q.items.find(x=>live(x.status));
+  const running=q.items.filter(x=>x.status==='running');
+  const active=running[0]||q.items.find(x=>live(x.status));
   const problem=q.items.find(x=>['stale','blocked','error','review'].includes(x.status));
   let done=0,total=0,unit='',status='idle',step='',progressKind='unknown';
   if(q.total) {
     done=q.done;total=q.total;unit='派单有结论';progressKind='dispatch';
     status=active?.status||problem?.status||(q.items.some(d=>d.status==='failed')?'failed':done===total?'review':'partial');
-    step=(active||problem||q.items[0])?.step;
+    step=running.length>1?'执行中 · '+running.length+' 张派单':(active||problem||q.items[0])?.step;
   } else if(latest.length||planned.size) {
     unit='用例有结论';progressKind='case';
     const expected=planned.size?planned:new Set(latest.map(x=>x.caseId));
@@ -169,7 +170,9 @@ export class ProjectReader {
     const result=state.result;
     const finished=state.state==='completed';
     const receipt=finished?(await this.file(join(base,'result-envelope.json')))?.value:null;
-    const sealed=!state.taskId.startsWith('chat-prd-')||!!(receipt&&packet&&state.packetDigest===hash(JSON.stringify(packet))&&
+    const validDigest=!!packet&&state.packetDigest===hash(JSON.stringify(packet));
+    const packetBound=validDigest&&packet.taskId===state.taskId&&packet.dispatchId===id&&packet.attempt===attempt;
+    const sealed=!state.taskId.startsWith('chat-prd-')||!!(receipt&&validDigest&&
       result?.summary===receipt.summary&&result?.receiptDigest===hash(JSON.stringify([state.packetDigest,state.chatId,state.startedAt,receipt])));
     const hasReceipt=!!(sealed&&finished&&!result?.canceled&&!result?.stopped &&receipt?.taskId===state.taskId&&receipt.dispatchId===id&&receipt.attempt===attempt && receipt.status===result?.status);
     let status=({running:'running',queued:'queued',waiting_resource:'waiting'})[state.state] || (result?.canceled||result?.stopped?'blocked':hasReceipt?statusOf(result?.status):'review');
@@ -180,8 +183,9 @@ export class ProjectReader {
     return {id,attempt,state:state.state,status,at,step:scrub(text(desc)||labels[status]||'等待更新',this.config),
       note:scrub(text(state.progress?.note),this.config),channel:text(packet?.scope?.channel),role:text(packet?.worker?.role),
       started:time(state.startedAt),pid:state.activeRun?.pid,hasReceipt,stopped:result?.stopped===true,
-      chatId:/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(state.chatId)&&packet?.taskId===state.taskId&&
-        packet.dispatchId===id&&packet.attempt===attempt&&state.packetDigest===hash(JSON.stringify(packet))?state.chatId:'',
+      chatId:/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(state.chatId)&&packetBound?state.chatId:'',
+      ...(packetBound&&!state.chatId&&status==='queued'&&['operations-web','patient-h5'].includes(packet.scope?.scenario)&&
+        {queuedWeb:true,leadChatId:state.leadChatId}),
       checks:list(packet?.checks).map(c=>c.criterionId).filter(isId),
       resources:list(state.requiredResources).map(x=>text(x).split(/[:/@]/)[0]).slice(0,8),
       reportedDone:list(state.progress?.completedCriterionIds).length,reportedPending:list(state.progress?.pendingCriterionIds).length};
@@ -260,8 +264,19 @@ export class ProjectReader {
             const choices=await this.file(join(folder,deviceFile),true,32768).catch(()=>null);
             item.selection=savedSelection(choices?.value,id,item.requirement?.scope);
             const saved=await this.file(join(folder,'pico-run.json'),true,256*1024).catch(()=>null);
-            if(saved?.value?.version===1&&saved.value.taskId===id&&['blocked','error','stopped','paused'].includes(saved.value.state)&&
-              saved.at>=Math.max(requirement?.at||0,report?.at||0))item.background={state:saved.value.state,at:saved.at};
+            const run=saved?.value;
+            if(run?.version===1&&run.taskId===id){
+              const legacy=run.state==='blocked'&&['已有执行会话领取派单，请在本需求分组查看进度。','已有执行会话领取派单。请等待它完成，随后沿原任务继续。'].includes(run.summary);
+              if(legacy||run.watch&&['running','blocked','waiting'].includes(run.state))
+                item.resumeWatch={legacy,watch:run.watch,watches:run.watches,at:run.at,running:run.state==='running',
+                  since:Number.isSafeInteger(run.watchSince)&&run.watchSince>0&&run.watchSince<=run.at?run.watchSince:run.at,
+                  passive:run.state==='waiting'&&run.awaitingReceipt===true};
+              if(['blocked','waiting','error','stopped','paused'].includes(run.state)&&
+                 saved.at>=Math.max(requirement?.at||0,report?.at||0)){
+                item.background={state:run.state,at:saved.at,actionRequired:run.state==='blocked'&&run.actionRequired===true,
+                  step:scrub(text(run.step),this.config)};
+              }
+            }
           }
           item.at=Math.max(requirement?.at||0,report?.at||0,info.mtimeMs);
           item.dispatches=(await io(ds,async d=>{
@@ -303,11 +318,18 @@ export class ProjectReader {
       }
       if(item.background&&(item.background.state==='paused'?
         !['running','starting'].includes(view.status)&&!['queued','waiting'].includes(item.service?.status):
-        ['idle','partial','review'].includes(view.status))&&
+        ['idle','partial','review','blocked'].includes(view.status)||item.background.actionRequired&&view.status==='queued')&&
         !(item.dispatches.some(d=>d.at>item.background.at)||item.runs.some(r=>r.at>item.background.at))){
         view.status=item.background.state;
         view.at=Math.max(view.at,item.background.at);
-        view.step=({paused:'已暂停，可继续原任务',blocked:'有待处理项，可从原任务继续',error:'上次运行中断',stopped:'已停止，可继续运行'})[view.status];
+        if(item.background.actionRequired)view.actionRequired=true;
+        view.step=item.background.step||({paused:'已暂停，可继续原任务',blocked:'等待验收条件',waiting:'等待验收条件',error:'上次运行中断',stopped:'已停止，可继续运行'})[view.status];
+      }
+      const watches=item.resumeWatch?.watches??[item.resumeWatch?.watch];
+      const running=item.dispatches.filter(d=>d.state==='running');
+      if(item.resumeWatch?.passive&&Array.isArray(watches)&&running.length&&running.every(d=>
+          d.at<=item.resumeWatch.at&&watches.some(w=>w?.taskId===id&&w.chatId===d.chatId&&w.dispatchId===d.id&&w.attempt===d.attempt))){
+        view.status='waiting';view.step='等待原会话回执，到达后自动继续';view.actionRequired=false;
       }
       view.title=scrub(view.title,this.config);
       records.set(id,{...item,view});
@@ -321,8 +343,8 @@ export class ProjectReader {
     if(!v)throw new Error('未找到任务，请刷新列表。');
     const {items}=summarizeDispatches(v.dispatches);
     return {task:v.view,dispatches:items,history:v.dispatches.filter(d=>!items.includes(d)),runs:v.runs.map(({continuation,...r})=>r),
-      criteria:list(v.requirement?.criteria).map(c=>({id:text(c.id),text:scrub(text(c.text),this.config),channel:text(c.channel),verification:text(c.verification)})),
-      gaps:list(v.requirement?.intakeGaps).map(g=>scrub(text(g?.sourceRange?.original),this.config).slice(0,1200)),
+      criteria:list(v.requirement?.criteria).map(c=>({id:text(c.id),text:scrub(typeof c.text==='string'?c.text:'',this.config).slice(0,12000),channel:text(c.channel),verification:text(c.verification)})),
+      gaps:list(v.requirement?.intakeGaps).map(g=>scrub(typeof g?.sourceRange?.original==='string'?g.sourceRange.original:'',this.config).slice(0,1200)),
       report:scrub(v.report||'',this.config).slice(0,700000)};
   }
   async caseBook(){

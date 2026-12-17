@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {Activity,ArrowUpRight,Bell,ChevronDown,ChevronUp,Cpu,EyeOff,Settings2,Smartphone} from 'lucide-react';
 import {win,AppLogo,Provider,cn,useApp,ago,percent,labelStatus,active,Bar,Card,Tabs,Toggle,Btn} from './core.jsx';
 import {hudOptions,quotaText} from '../shared/hud-options.mjs';
+import {progressState} from './task-progress.mjs';
 import './hud.css';
 
 function Pulse({on}) {
@@ -11,7 +12,7 @@ function Capsule({state:s,wide=false}){
   const {task:t,config:c,devicesOnline:n,pending,activeCount:count,quota:q}=s;
   const h=c.hud,p=percent(t),small=c.compact==='small'&&!wide;
   const busy=active(t)||count>0,showDevices=h.showDevices&&(wide||!small||!t);
-  const title=pending?'等你确认':t?(active(t)?'测试中':labelStatus(t.status)):count?count+' 个会话':'Pico HUD';
+  const title=pending?'等你确认':t?labelStatus(progressState(t)):count?count+' 个会话':'Pico HUD';
   const alt=!showDevices&&h.showQuota&&q&&!small;
   return <div className={cn('island-cap',small&&'slim')}>
     <AppLogo size={small?22:25}/>

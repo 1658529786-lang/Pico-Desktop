@@ -17,8 +17,7 @@ async function main(){
   const dir=await validateProject(expected);
   if(kind==='agent'&&args[0]==='worker-dispatch'&&args[1]==='page'){
     if(args.length!==3||args[2]!=='-'||relative(await realpath(process.cwd()),dir))throw Error('请从原项目读取当前派单页面。');
-    const {pageCommand}=await import('./dispatch-page.mjs');
-    process.stdout.write(JSON.stringify(await pageCommand({home,root:dir,rt}))+'\n');
+    process.stdout.write(JSON.stringify({status:'BLOCKED',reason:'desktop',message:'请接续本轮 Codex 桌面会话中的已授权浏览器。'})+'\n');
     return;
   }
   if(['mcp','gitlab'].includes(kind)&&relative(await realpath(process.cwd()),dir)!=='')

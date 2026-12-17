@@ -31,7 +31,8 @@ import {readLocation,chooseLocation,projectAt,storeLocation,openLocation} from '
 import {addMaterials,selection,fileFilters} from './materials.mjs';
 import {readRun} from './qa-run.mjs';
 import {inspectKnowledge} from './knowledge-status.mjs';
-import {taskConversations} from './codex-chats.mjs';
+import {taskConversations,recoverableDispatch} from './codex-chats.mjs';
+import {desktopProgress} from './desktop-web.mjs';
 import {integration,rebuildManaged,openCodex,reviewPrompt,viaAgentHud,queueCodex} from './codex.mjs';
 import {projects,branches,syncRepo,localProjects,inspectRepo,reposRoot,repoPath,knownProjects,ccBrief,verifyHead} from './gitlab.mjs';
 
@@ -206,6 +207,7 @@ export class Studio {
     }});
     else this.jobs.config=c;
     this.alertSeen=new Map();this.sniffed=new Set();this.lastHint=null;this.firstScan=true;
+    this.restoredWorkers=new Set();
     this.devicesPending=null;
     this.hardware=new Hardware({home:this.home,rt:this.rt,config:c,change:()=>this.notify(),
       refresh:force=>{if(g===this.generation)this.rescan(force);}});
@@ -352,6 +354,29 @@ export class Studio {
     this.tasksPending=action;
     await action;
     if(this.tasksPending===action)this.tasksPending=null;
+    if(reader===this.reader&&!this.data.projectError)await this.restoreWorker(reader);
+  }
+  async restoreWorker(reader){
+    const busy=()=>reader!==this.reader||this.installing||this.moving||this.saving||this.applyingProject||
+      this.editingTask||this.jobs?.draining||this.jobs?.active.some(j=>j.critical)||this.data.storageError;
+    if(this.restoring||!this.restoredWorkers||busy())return;
+    this.restoring=true;
+    try{
+      for(const record of reader.tasks.values()){
+        if(!record.resumeWatch||this.snapshot().trash.some(t=>t.id===record.id))continue;
+        const key=await recoverableDispatch(this.config,record);
+        if(!key||busy())continue;
+        const phase=key.queued?'queued':record.dispatches.find(d=>d.chatId===key.chatId)?.state;
+          const identity=key.batch?[record.id,...key.batch.map(b=>[b.dispatchId,b.attempt,b.chatId,
+            record.dispatches.find(d=>d.chatId===b.chatId)?.state].join('/')).sort()].join('/'):
+            [record.id,key.dispatchId,key.attempt,key.chatId,phase].join('/');
+        if(this.restoredWorkers.has(identity))continue;
+        this.restoredWorkers.add(identity);
+        try{await this.job({type:'codexTest',taskId:record.id},key);}
+        catch(e){this.restoredWorkers.delete(identity);this.data.monitorError=scrub(e.message,this.config);}
+        break;
+      }
+    }finally{this.restoring=false;}
   }
   rescan(force=true){
     clearTimeout(this.plug);
@@ -433,7 +458,7 @@ export class Studio {
     const split=this.shelf?.split([...(this.shelf.drafts||[]),...data.tasks],allJobs)||{tasks:data.tasks,trash:[]};
     const removed=new Set(split.trash.map(t=>t.id));
     const jobs=allJobs.filter(j=>!removed.has(j.taskId)).map(j=>{
-      if(!j.review||j.review.kind==='wechat')return j;
+      if(!j.review||j.review.kind==='wechat')return desktopProgress(j);
       const locks=data.tasks.filter(t=>t.status==='running'&&t.id!==j.taskId).flatMap(t=>(t.needs||[]).map(n=>
         ({taskId:t.id,role:n==='mini'?'wechat-miniapp':n==='web'?'operations-web':''})));
       return {...j,review:{...j.review,items:reviewRows(j.review.needs,data.devices,this.env,this.pub,data.deviceTime,j.taskId,locks)}};
@@ -446,9 +471,15 @@ export class Studio {
         at:Math.max(t.at,personal.started),resumeCases:[],runningCase:personal.id};
       if(personal?.resumedFrom&&personal.finished>data.checkedAt&&personal.exit!=null)
         row.resumeCases=row.resumeCases?.filter(r=>r.runId!==personal.resumedFrom);
-      if(job&&!job.finished)return {...row,step:job.step,status:'running',at:Math.max(t.at,job.started)};
+      if(job&&!job.finished){
+        const queued=job.desktopWeb==='queued'&&job.state==='waiting';
+        return {...row,step:job.step,status:queued?'waiting':'running',actionRequired:false,
+          ...(queued&&{resumeCases:[]}),at:Math.max(t.at,job.started)};
+      }
+      if(job?.actionRequired&&job.finished>=t.at&&t.status!=='running')
+        return {...row,status:'blocked',actionRequired:true,step:job.step,at:job.finished};
       if(job?.state==='paused'&&job.finished>=t.at&&!working(t))return {...row,status:'paused',step:job.step,at:job.finished};
-      if(job&&['blocked','error','stopped'].includes(job.state)&&['idle','partial','review'].includes(t.status)&&job.finished>=t.at)
+      if(job&&['blocked','waiting','error','stopped'].includes(job.state)&&['idle','partial','review'].includes(t.status)&&job.finished>=t.at)
         return {...row,status:job.state,step:job.step};
       return row;
     }).sort(prioritize);
@@ -647,7 +678,7 @@ export class Studio {
       return await this.jobs.start({type:'resumeCase',taskId,target:{...target,name}});
     }finally{this.resumingCase=false;}
   }
-  async job(input) {
+  async job(input,recovery) {
     if(this.editingTask||this.installing)throw Error('正在处理任务或准备更新，稍后再试。');
     const c=this.config;
     const fresh=input.type==='run'||['codexTest','intake','codexProject'].includes(input.type)&&!input.taskId;
@@ -689,16 +720,21 @@ export class Studio {
       const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
       // A resumed task keeps its own context. Only a fresh intake seeks a newer project.
       const workflow=id?null:await this.prepareWorkflow(c);
-      return this.jobs.prd({body,id,draftId,shelf:this.shelf,files,workflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+      return this.jobs.prd({body,id,recovery,draftId,shelf:this.shelf,files,workflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+        openDesktop:threadId=>{
+          if(this.config!==c)throw Error('项目已切换。');
+          return this.openThread(threadId);
+        },
         checkThread:threadId=>{
           if(this.config!==c)throw Error('项目已切换。');
           // The app server has already persisted and grouped the chat. Only
           // the user's explicit "在 Codex 中打开" command may activate a window.
           this.threadLink(threadId);
         },
-        openDocument:(doc,signal,progress)=>{
+        connectForIntake:!registerOnly&&!id&&!draft&&b.connectForIntake===true,
+        openDocument:(doc,signal,progress,options)=>{
           if(this.config!==c)throw Error('项目已切换。');
-          return openSubmittedDocument(doc,signal,progress);
+          return openSubmittedDocument(doc,signal,progress,options);
         },
         sync:()=>this.beforeAnalysis(),
         prepareMini:async request=>prepareMini({...request,refresh:async()=>{
@@ -876,7 +912,7 @@ export class Studio {
       case 'job.confirmDevices':return this.jobs.confirmDevices(data);
       case 'job.refreshDevices':{
         if(!this.jobs.active.some(j=>j.id===data.id&&j.review?.kind!=='wechat'&&j.review?.token===data.token))throw Error('设备确认已结束。');
-        const [env]=await Promise.all([detect(this.rt,c),this.readDevices(true),this.readTasks(true)]);
+        const [env]=await Promise.all([detect(this.rt,c),this.readDevices(true),this.readTasks(true),this.jobs.refreshDeployments?.(data)]);
         if(this.config===c)this.env=env;
         this.notify();return true;
       }
@@ -916,7 +952,7 @@ export class Studio {
         const draft=this.shelf.drafts.find(t=>t.id===data.id);
         if(draft)return {task:draft,criteria:[],dispatches:[],history:[],runs:[],gaps:[],background:{state:'paused',at:draft.at,summary:'本次提测在登记前暂停。已保存原文和附件副本，继续时重新读取并登记。'}};
         const detail=this.reader.detail(data.id),background=await readRun(c,data.id);
-        if(background&&detail.dispatches.some(item=>item.at>background.at))
+        if(background&&detail.dispatches.some(item=>item.state==='running'||item.at>background.at))
           background.historical=true;
         return {...detail,background};
       }

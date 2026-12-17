@@ -76,6 +76,54 @@ export async function branches(full,token,fetcher=fetch) {
   return (await pages('projects/'+encodeURIComponent(checkPath(full))+'/repository/branches?order_by=name',token,fetcher))
     .filter(r=>validBranch(r.name)).map(r=>({name:r.name,commit:r.commit?.id,default:!!r.default}));
 }
+
+// Read immutable commit ids and release evidence without touching any clone.
+// A failed or partial API response never means that a commit is absent.
+export function deploymentApi({token,signal,fetcher=fetch,timeout=6500}){
+  const sha=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
+  const cache=new Map();
+  async function get(full,path){
+    if(!token)throw Error('GITLAB_PERMISSION');
+    const url=origin+'/api/v4/projects/'+encodeURIComponent(checkPath(full))+'/'+path;
+    if(!cache.has(url))cache.set(url,(async()=>{
+      const timer=AbortSignal.timeout(timeout);
+      const response=await fetcher(url,{method:'GET',headers:{'PRIVATE-TOKEN':token,Accept:'application/json'},
+        redirect:'error',signal:signal?AbortSignal.any([timer,signal]):timer});
+      if([401,403].includes(response.status))throw Error('GITLAB_PERMISSION');
+      if(!response.ok)throw Error('GITLAB_UNAVAILABLE');
+      return response.json();
+    })());
+    return cache.get(url);
+  }
+  return {
+    async head(full,branch){
+      if(!validBranch(branch))throw Error('GITLAB_BRANCH');
+      const row=await get(full,'repository/branches/'+encodeURIComponent(branch));
+      if(row?.name!==branch||!sha(row.commit?.id))throw Error('GITLAB_BRANCH');
+      return row.commit.id;
+    },
+    async includes(full,head,commit){
+      if(!sha(head)||!sha(commit))throw Error('GITLAB_COMMIT');
+      if(head===commit)return true;
+      const row=await get(full,'repository/merge_base?refs[]='+head+'&refs[]='+commit);
+      if(!sha(row?.id))throw Error('GITLAB_COMMIT');
+      return row.id===commit;
+    },
+    async release(full,names,now=Date.now()){
+      if(!names?.length)return null;
+      const rows=await get(full,'deployments?status=success&order_by=finished_at&sort=desc&per_page=50');
+      if(!Array.isArray(rows))throw Error('GITLAB_RELEASE');
+      const hits=rows.filter(d=>names.includes(d.environment?.name));
+      if(!hits.length)return null;
+      if(hits.some(d=>d.status!=='success'||!sha(d.sha)||!(Date.parse(d.finished_at)<=now)))throw Error('GITLAB_RELEASE');
+      hits.sort((a,b)=>Date.parse(b.finished_at)-Date.parse(a.finished_at));
+      const [d]=hits;
+      if(hits.some(r=>r.environment.name!==d.environment.name||
+        Date.parse(r.finished_at)===Date.parse(d.finished_at)&&r.sha!==d.sha))return {conflict:true};
+      return {revision:d.sha,deployedAt:d.finished_at};
+    }
+  };
+}
 export function gitEnv(token, full) {
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(?:SystemRoot|SystemDrive|ComSpec|TMP|TEMP|Path|PATHEXT|WINDIR|USERPROFILE|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
   Object.assign(env,{GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',

@@ -41,6 +41,15 @@ internal sealed class PicoLocks {
                 return true;
             }catch{return false;}
         }
+        static bool IndependentHud(string image,string exe){
+            if(String.IsNullOrEmpty(image)||!Path.IsPathRooted(image))return false;
+            // Legacy Pico may have started a separately installed dashboard.
+            // It owns no files under this installation and must stay running.
+            string dir=Path.GetDirectoryName(image);
+            return String.Equals(Path.GetFileName(image),"Agent HUD.exe",StringComparison.OrdinalIgnoreCase)
+                &&String.Equals(Path.GetFileName(dir),"Agent HUD",StringComparison.OrdinalIgnoreCase)
+                &&!image.StartsWith(Path.GetDirectoryName(exe)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+        }
         static bool Working(int pid,string exe){
             // Legacy builds cannot acknowledge a task pause. Never force their
             // parent to exit while an active script or IDE worker is attached.
@@ -49,6 +58,7 @@ internal sealed class PicoLocks {
                 string image=row["ExecutablePath"] as string;
                 if(String.Equals(image,exe,StringComparison.OrdinalIgnoreCase))continue;
                 if(String.Equals(image,Path.Combine(Path.GetDirectoryName(exe),oldHud[0]),StringComparison.OrdinalIgnoreCase))continue;
+                if(IndependentHud(image,exe))continue;
                 return true;
             }
             return false;
@@ -64,6 +74,13 @@ internal sealed class PicoLocks {
                 }catch(InvalidOperationException){}
             }
             return busy;
+        }
+        static bool WaitIdle(Process proc,string image){
+            for(int i=0;!proc.HasExited&&Working(proc.Id,image);i++){
+                if(i>=40)return false;
+                Thread.Sleep(240);
+            }
+            return true;
         }
         void Stop(string relative,bool desktop,bool handshake){
             string image=Path.Combine(app,relative);
@@ -82,12 +99,11 @@ internal sealed class PicoLocks {
                     }else if(desktop){
                         // A tray window often handles close by hiding. Wait for
                         // outstanding probes, then close only a verified idle build.
-                        for(int i=0;i<12&&!proc.HasExited&&Working(proc.Id,image);i++)Thread.Sleep(240);
+                        if(!WaitIdle(proc,image)){Pausing=true;return;}
                         if(proc.HasExited)continue;
-                        if(Working(proc.Id,image)){Pausing=true;return;}
                         if(proc.MainWindowHandle!=IntPtr.Zero)proc.CloseMainWindow();
                         if(proc.WaitForExit(950))continue;
-                        if(Working(proc.Id,image)){Pausing=true;return;}
+                        if(!WaitIdle(proc,image)){Pausing=true;return;}
                     }
                     if(!Exact(proc,image))continue;
                     proc.Kill();
@@ -100,7 +116,7 @@ internal sealed class PicoLocks {
             bool handoff=File.Exists(Path.Combine(app,@"resources\app\main\install-handoff.mjs"));
             if(!handoff){
                 for(int i=0;LegacyBusy();i++){
-                    if(i>=12){Pausing=true;return new PicoLocks{Blocker="Pico"};}
+                    if(i>=40){Pausing=true;return new PicoLocks{Blocker="Pico"};}
                     Thread.Sleep(240);
                 }
             }

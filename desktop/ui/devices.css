@@ -63,9 +63,47 @@
 @media(max-height:705px){.devices-empty{min-height:240px;padding-block:16px}.devices-empty .phone-art{width:96px;height:96px}.device-summary{gap:18px}.connect-cards>.card{padding-block:15px}}
 
 .device-summary{margin-block:-4px -3px}
+.review-scope{background:var(--layer);border:1px solid var(--edge);border-radius:11px;overflow:hidden}
+.review-scope-title{display:flex;align-items:center;gap:8px 24px;flex-wrap:wrap;padding:10px 14px;font-size:12px;color:var(--sub);border-bottom:1px solid var(--edge)}
+.review-scope-title b{margin-left:6px;color:var(--text);font-size:13px}
+.review-scope-title button{margin-left:auto;font-size:12px;color:var(--mint);border:0;background:transparent;cursor:pointer;padding:2px 0}
+.review-scope-title button:hover{text-decoration:underline}
+.review-deployments{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:11px 14px}
+.review-deployments>div+div{border-left:1px solid var(--edge);padding-left:14px}
+.review-deployments strong{font-size:12px;font-weight:600}
+.review-deploy,.review-deployments p{margin:5px 0 0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.review-deploy:has(small)+.review-deploy{border-top:1px solid var(--edge);padding-top:6px}
+.review-deploy .row{display:flex;flex-wrap:wrap;gap:6px}
+.review-deploy small{display:block;line-height:1.5}
+.review-orders{margin:0;min-width:0;border:1px solid var(--edge);border-radius:10px;padding:8px 13px 10px}
+.review-orders legend{font-size:13px;font-weight:600;padding:0 4px}
+.review-orders>div{display:flex;gap:8px 24px;flex-wrap:wrap}
+.review-orders label{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
+.review-orders input[type=radio]{all:revert;cursor:pointer;accent-color:var(--mint-fill);margin:0;width:15px;height:15px}
+.review-orders input[type=radio]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.review-orders p{margin:6px 0 0;font-size:12px;line-height:1.5;color:var(--sub)}
+.review-connection{display:flex;gap:7px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap;color:var(--sub);font-size:12px;line-height:1.6}
+.review-connection label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.review-connection input[type=checkbox]{all:revert;accent-color:var(--mint-fill);margin:0;cursor:pointer}
+.review-deploy small{font-size:11.5px;color:var(--sub)}
+@media(max-width:550px){
+  .review-deployments{grid-template-columns:minmax(0,1fr)}
+  .review-deployments>div+div{border:0;border-top:1px solid var(--edge);padding:8px 0 0}
+}
 .review-devices{display:flex;flex-direction:column;gap:9px}
+@media(min-width:690px){
+  .review-devices.multiple{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .review-devices.multiple .review-device{gap:7px;padding-inline:8px 11px}
+  .review-devices.multiple .review-device>svg{width:36px;height:36px}
+  .review-devices.multiple .review-device .row{gap:4px}
+  .review-devices.multiple .review-device .review-status{padding:2px 6px}
+}
 .review-device{display:flex;align-items:center;gap:13px;padding:6px 16px 6px 9px;border:1px solid var(--edge);background:var(--layer);border-radius:12px}
 .review-device>svg{flex:none}
+.review-scope~.review-devices .review-device>svg{width:44px;height:44px}
+.review-scope~.review-devices .review-device{padding-block:7px}
+.review-scope~.review-devices .review-device .grow{min-width:0}
+.review-scope~.review-devices .review-device b{font-size:13px}
 .review-device b{font-size:14px;font-weight:600}
 .review-device p{font-size:12px;line-height:1.55;color:var(--sub);margin:3px 0 0;overflow-wrap:anywhere}
 .review-status{display:flex;gap:6px;align-items:center;padding:4px 8px;flex:none;border-radius:7px;font-size:12px;background:color-mix(in srgb,currentColor 9%,transparent)}

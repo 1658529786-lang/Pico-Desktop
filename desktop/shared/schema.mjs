@@ -5,7 +5,7 @@ export const modules = [
   ['gitlab', 'GitLab 与 Claude Code', '团队知识库、前后端仓库同步和 CC 交接'],
   ['android', 'Android', 'ADB 设备发现、Appium 原生连接与 WebView'],
   ['ios', 'iPhone', 'USB 设备发现、Web 检查器、WDA'],
-  ['web', 'H5 与运营 Web', 'Playwright、后台账号与患者会话'],
+  ['web', 'H5 与运营 Web', 'Codex 桌面端浏览器、后台账号与患者会话'],
   ['mini', '微信小程序', '按需授权安装并复检，自定义参数选填'],
   ['source', '源码核对', '本机代码库、Java 和白盒执行器'],
   ['data', '数据与知识', 'Obsidian、测试数据池、DMS 与附件'],
@@ -32,7 +32,7 @@ export const fields = {
     ['HOSPITAL_IOS_INSPECTOR_PYTHON', 'Web 检查器 Python', 'file', '内置 pymobiledevice3'],
   ],
   web: [
-    ['QA_BROWSER_EXECUTABLE', 'Chrome 或 Chromium', 'file', '自动发现本机浏览器'],
+    ['QA_BROWSER_EXECUTABLE', '旧版脚本浏览器路径', 'file', 'Codex 桌面端派单无需填写'],
     ...loginFields,
     ['HOSPITAL_HN_QA_MANAGE_STORAGE_STATE', '海南运营登录态', 'file'],
     ['HOSPITAL_HN_QA_MANAGE_PASSWORD_BROWSER', '允许使用密码会话', 'flag'],
@@ -102,7 +102,7 @@ export const defaults = {
   values:{}, projectMcp:null, codex:'', hudPath:'', agentHud:true, startAgent:false, hud:hudDefaults, overlay:true, minimizeTray:true, autoSetup:true, syncNotes:true,
   refresh:5, port:18765, appearance:'dark', motion:true, pinnedTask:'', compact:'normal',
 };
-export const statusLabels = { running:'进行中', queued:'排队中', waiting:'等待资源', starting:'启动中', idle:'待执行',
+export const statusLabels = { running:'执行中', queued:'排队中', waiting:'等待中', starting:'启动中', idle:'待执行',
   blocked:'需处理', passed:'已通过', failed:'未通过', error:'异常', review:'待复核', finished:'已结束', stopped:'已停止', paused:'已暂停',
   stale:'待确认', partial:'部分完成', untracked:'待登记', info:'已记录' };
 export const isId = v => typeof v === 'string' && /^[A-Za-z0-9_][\w.-]{0,127}$/.test(v) &&

@@ -1,6 +1,6 @@
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {join,dirname,delimiter,relative} from 'node:path';
+import {join,dirname,delimiter,relative,isAbsolute} from 'node:path';
 import {existsSync,readFileSync,lstatSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {systemEnv,executionEnv,runtimePaths,scrub} from './config.mjs';
@@ -135,7 +135,12 @@ export async function projectCommand({rt,config,signal},args,body){
   let result;
   try{
     result=await new Promise((resolve,reject)=>{
-      const child=execFile(node,[entry,...args],{cwd,env:executionEnv(rt,config),timeout:180000,
+      const env=executionEnv(rt,config);
+      // Only the installed release feed is trusted. Never accept a manifest
+      // path from a task, its attachments or a worker.
+      const feed=process.env.PMS_DEPLOYMENTS_FILE;
+      if(args[0]==='chat-prd'&&feed&&isAbsolute(feed)&&!feed.startsWith('\\\\')&&!feed.startsWith('//'))env.PMS_DEPLOYMENTS_FILE=feed;
+      const child=execFile(node,[entry,...args],{cwd,env,timeout:180000,
         windowsHide:true,signal,maxBuffer:18*1024*1024},(error,out,err)=>error&&error.code!==3?reject(error):resolve({out,err}));
       child.stdin.on('error',()=>{});child.stdin.end(body?JSON.stringify(body):undefined);
     });
