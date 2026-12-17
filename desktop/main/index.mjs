@@ -1,5 +1,8 @@
 import {islandShape} from '../shared/hud-options.mjs';
-import {islandState,islandNotice} from './island.mjs';
+import {islandState} from './island.mjs';
+import {notificationCenter} from './notifications.mjs';
+import {DesktopNavigation} from './navigation.mjs';
+import {IslandMotion} from './island-motion.mjs';
 import {app,BrowserWindow,Menu,Tray,dialog,ipcMain,screen,nativeImage,nativeTheme,session,Notification,shell,powerMonitor} from 'electron';
 import {picoAppId,registerUpdateShortcut,updateAlerts} from './update-alerts.mjs';
 import {dirname,join,resolve} from 'node:path';
@@ -14,7 +17,13 @@ const base=fileURLToPath(new URL('..',import.meta.url));
 const rt=resolve(base,'../../rt'),template=join(base,'template');
 const html=join(base,'ui','index.html'),preload=join(base,'main/preload.cjs');
 const asset=name=>join(base,'assets',name);
-const home=app.commandLine.getSwitchValue('user-data-dir') || join(process.env.LOCALAPPDATA||app.getPath('appData'),'Pico','user');
+const normalHome=join(process.env.LOCALAPPDATA||app.getPath('appData'),'Pico','user');
+const home=app.commandLine.getSwitchValue('user-data-dir')||normalHome;
+const customHome=resolve(home).toLowerCase()!==resolve(normalHome).toLowerCase();
+function isTestInstall(){
+  try{return /^isolated=yes\r?$/mi.test(readFileSync(join(dirname(process.execPath),'.pico.ini'),'utf8'));}
+  catch{return false;}
+}
 mkdirSync(home,{recursive:true});
 // Detached utilities inherit the current directory. Keeping it outside app
 // avoids a Windows sharing violation on the next upgrade, including after exit.
@@ -25,7 +34,27 @@ app.setAppUserModelId(picoAppId);
 app.setName('Pico');
 if(installGate.active()||!app.requestSingleInstanceLock()){app.exit(0);}
 app.on('will-quit',()=>installGate.close());
-let main,mini,tray,studio,closing=false,ready=false,quitting=false,expanded=false,anchor=null,drag=null;
+let main,mini,tray,studio,closing=false,ready=false,quitting=false,expanded=false,anchor=null,drag=null,projectRows=1;
+const isolated=process.env.QAH_NO_FOCUS==='1'&&customHome;
+const navigation=new DesktopNavigation({
+  read:()=>!closing&&ready&&studio.snapshot(),
+  reveal:()=>showMain(),
+  send:route=>send(main,'navigate',route)
+});
+// Constructing even one native toast can re-register a disposable test
+// executable as the Start Menu shortcut and COM server for every instance.
+const silentProfile=isTestInstall()||customHome&&(isolated||process.env.QAH_TEST_PROFILE==='1');
+const alerts=silentProfile?{isSupported:()=>false}:Notification;
+const center=notificationCenter({Notification:alerts,icon:asset('tray.png'),
+  open:tag=>navigation.activate(tag),flash:()=>{if(!silentProfile)main?.flashFrame(true);}});
+const flight=new IslandMotion({BrowserWindow,ipcMain,preload:join(base,'main/motion-preload.cjs')});
+let lastRect,reducedMotion=false;
+const canFly=()=>!closing&&studio?.config?.overlay&&studio.config.motion!==false&&
+  !reducedMotion&&mini&&!mini.isDestroyed()&&mini.isVisible()&&!drag;
+function prepareMotion(){
+  if(!canFly()||flight.current)return;
+  try{void flight.warm();}catch{flight.destroy();}
+}
 const geomPath=join(home,'windows.json');
 let geom={};try{geom=JSON.parse(readFileSync(geomPath,'utf8'));}catch{}
 const isRect=x=>x&&['x','y','width','height'].every(k=>Number.isFinite(x[k]));
@@ -45,14 +74,15 @@ function bounds(){
     y:clamp(r.y??Math.round(a.y+(a.height-height)/2),a.y,a.y+a.height-height)};
 }
 function miniBounds(wide=false){
-  const {width,height}=islandShape(studio.config,wide);
+  const shape=islandShape(studio.config,wide,projectRows);
   const a=isRect(anchor||geom.mini)?anchor||geom.mini:null;
   const area=isRect(a)?screen.getDisplayMatching(a).workArea:screen.getPrimaryDisplay().workArea;
+  const width=Math.min(shape.width,area.width),height=Math.min(shape.height,Math.max(1,area.height-12));
   const left=placement==='left'?22:placement==='right'?area.width-width-22:Math.round((area.width-width)/2);
   const x=clamp(a?Math.round(a.x+(a.width-width)/2):area.x+left,area.x,area.x+area.width-width);
-  const bottom=(a?.y||0)>area.y+area.height/2;
+  const bottom=!!a&&a.y+a.height/2>area.y+area.height/2;
   const y=clamp(a?bottom?a.y+a.height-height:a.y:area.y+12,area.y,area.y+area.height-height);
-  return {bounds:{x,y,width,height},bottom};
+  return {bounds:{x:isolated?-12000:x,y:isolated?-12100:y,width,height},bottom};
 }
 function setWide(wide) {
   if(!mini||mini.isDestroyed()||drag)return;
@@ -82,17 +112,29 @@ function createMain(){
   islandReady=false;requested=false;
   main.webContents.setWindowOpenHandler(permitIsland);
   main.webContents.on('did-create-window',linkIsland);
+  main.webContents.on('did-start-loading',()=>navigation.loading());
   // DBT_DEVNODES_CHANGED fires even when the mobile debugging driver is not installed yet.
   if(process.platform==='win32')main.hookWindowMessage(0x0219,()=>studio?.rescan(true));
   main.on('close',event=>{
     if(!closing) {
+      flight.cancel();
       event.preventDefault();saveGeometry();
       if(studio?.config?.minimizeTray&&tray)main.hide();else void requestQuit();
     }
   });
   main.on('maximize',()=>send(main,'max',true));
   main.on('unmaximize',()=>send(main,'max',false));
-  main.once('ready-to-show',()=>{if(!closing){if(process.env.QAH_NO_FOCUS==='1'&&app.commandLine.hasSwitch('user-data-dir'))main.showInactive();else main.show();}});
+  main.on('minimize',()=>{
+    if(flight.current)return;
+    lastRect=main.getBounds();
+    if(canFly()){
+      setWide(false);
+      flight.run({main,source:lastRect,target:mini.getBounds(),out:false,apply:()=>{}});
+    }
+  });
+  main.on('restore',()=>{if(flight.current&&!flight.current.out)flight.cancel();});
+  main.on('closed',()=>{navigation.loading();flight.cancel();flight.destroy();});
+  main.once('ready-to-show',()=>{if(!closing){if(isolated)main.showInactive();else main.show();}});
   main.webContents.on('render-process-gone',(_e,info)=>{if(!closing&&info.reason!=='clean-exit')main.reload();});
   void main.loadFile(html);
 }
@@ -118,10 +160,11 @@ function linkIsland(w,{url}){
   requested=false;
   if(url!==islandURL||!studio?.config?.overlay||closing||mini&&!mini.isDestroyed()){w.destroy();return;}
   mini=w;restrict(w);
-  w.on('closed',()=>{if(w===mini){mini=null;drag=null;expanded=false;}});
+  w.on('closed',()=>{if(w===mini){mini=null;drag=null;expanded=false;flight.destroy();}});
   w.once('ready-to-show',()=>{
     if(mini!==w||w.isDestroyed()||closing)return;
     styleIsland();w.showInactive();
+    prepareMotion();
   });
 }
 function styleIsland(){
@@ -130,12 +173,32 @@ function styleIsland(){
   mini.setOpacity(h.opacity/100);
   setWide(expanded);
 }
-function showMain(route){
-  if(!main||main.isDestroyed())createMain();
-  if(main.isMinimized())main.restore();
-  main.show();main.focus();
-  if(route)send(main,'navigate',route);
+function minimizeToIsland(){
+  if(!main||main.isDestroyed()||main.isMinimized()||closing)return;
+  if(flight.current?.out)flight.cancel();
+  lastRect=main.getBounds();
+  if(!canFly())return main.minimize();
   setWide(false);
+  flight.run({main,source:lastRect,target:mini.getBounds(),out:false,apply:()=>main.minimize()});
+}
+function showMain(route,fromIsland=false){
+  if(closing)return;
+  if(route)navigation.queue(route);
+  if(!ready)return;
+  if(!main||main.isDestroyed())createMain();
+  const restoring=main.isMinimized()||!main.isVisible();
+  if(flight.current?.out===false)flight.cancel();
+  setWide(false);
+  const reveal=()=>{
+    if(main.isMinimized())main.restore();
+    if(isolated)main.showInactive();
+    else {main.show();main.focus();main.flashFrame(false);}
+  };
+  if(fromIsland&&restoring&&canFly()){
+    const source=main.isMinimized()&&lastRect?lastRect:main.getBounds();
+    return flight.run({main,source,target:mini.getBounds(),out:true,apply:reveal});
+  }
+  if(!flight.current){flight.forget();reveal();}
 }
 function toggleMini(show){
   if(!studio?.config)return showMain();
@@ -144,6 +207,7 @@ function toggleMini(show){
 function applyDisplay() {
   const c=studio?.config;
   nativeTheme.themeSource=c?.appearance||'dark';
+  if(c?.motion===false||!c?.overlay)flight.destroy();
   if(placement&&placement!==c?.hud?.placement){anchor=null;delete geom.mini;expanded=false;}
   placement=c?.hud?.placement;
   if(c?.overlay&&ready&&!closing){
@@ -160,34 +224,17 @@ function applyDisplay() {
     {label:'偏好设置',click:open('settings')},{type:'separator'},{label:'退出 Pico',click:()=>void requestQuit()},
   ]));
 }
-let notice,noticeKey,deviceRequest,previousIsland;
-function inform({title,body,route}){
-  if(!Notification.isSupported()){main?.flashFrame(true);return;}
-  notice=new Notification({title,body,silent:true,icon:asset('tray.png')});
-  notice.on('click',()=>showMain(route));notice.show();
-}
 function emit(state){
   if(!ready||closing)return;
   if(tray)tray.setToolTip('Pico · '+state.devices.filter(x=>x.online).length+' 台在线 · '+state.tasks.filter(t=>t.status==='running').length+' 个任务执行中');
-  const review=state.jobs?.find(j=>j.review)?.review;
-  if(review&&review.token!==deviceRequest){
-    deviceRequest=review.token;
-    if(state.config?.hud?.needsInput!==false&&!main?.isFocused())
-      inform({title:'Pico · 等待确认',body:'提测准备已完成，请确认测试设备。',route:{page:'tasks'}});
-  }
-  if(!review&&state.advisory&&state.advisory.key!==noticeKey){
-    noticeKey=state.advisory.key;
-    if((!main?.isVisible()||main.isMinimized())&&Notification.isSupported()){
-      const id=state.advisory.id;
-      notice=new Notification({title:'Pico · 运行条件提醒',body:'新任务的设备或工具尚未就绪，可继续其他步骤。点击查看详情。',silent:true,icon:asset('tray.png')});
-      notice.on('click',()=>showMain({page:'tasks',id}));
-      notice.show();
-    }
-  }
   const island=islandState(state);
-  const alert=islandNotice(previousIsland,island);previousIsland=island;
-  if(alert&&!main?.isFocused())inform(alert);
+  if(projectRows!==island.projects.length){
+    projectRows=island.projects.length;
+    if(expanded)setWide(true);
+  }
   send(main,'state',state);send(mini,'state',island);
+  navigation.flush(state);
+  center.update(state,island,!!main?.isFocused(),!main?.isVisible()||main.isMinimized());
 }
 async function requestQuit() {
   if(quitting||closing||studio?.installing)return;
@@ -205,7 +252,7 @@ async function requestQuit() {
     for(let i=0;i<100&&studio.jobs.active.length;i++)await new Promise(r=>setTimeout(r,100));
     if(studio.jobs.active.length){quitting=false;showMain();return;}
   }
-  closing=true;saveGeometry();
+  closing=true;flight.cancel();flight.destroy();saveGeometry();
   await Promise.race([studio?.close(),new Promise(r=>setTimeout(r,1800))]);
   tray?.destroy();app.quit();
 }
@@ -215,7 +262,14 @@ app.on('activate',()=>{if(ready)showMain();});
 app.on('window-all-closed',()=>{if(closing)app.quit();});
 function windowAction(from,op,payload) {
   if(from===mini) {
-    if(op==='show'&&['overview','tasks','devices','system','agents'].includes(payload?.page))return showMain(payload);
+    if(op==='show'&&['overview','tasks','devices','system','agents'].includes(payload?.page)){
+      const {page,id,job,tab,hudSession}=payload;
+      return showMain({page,id:typeof id==='string'?id:undefined,job:job===true,tab,hudSession},true);
+    }
+    if(op==='activate'){
+      if(!flight.current&&main&&!main.isMinimized()&&main.isVisible()&&studio.config.hud.expand==='click')return setWide(!expanded);
+      return showMain(undefined,true);
+    }
     if(op==='expand')return setWide(!!payload);
     if(op==='drag') {
       if(payload==='start')drag={p:screen.getCursorScreenPoint(),anchor:{...anchor},r:mini.getBounds()};
@@ -231,7 +285,14 @@ function windowAction(from,op,payload) {
   }
   if(op==='island-ready'){islandReady=true;requested=false;applyDisplay();}
   if(op==='island-failed')requested=false;
-  if(op==='minimize')main.minimize();
+  if(op==='navigation-ready')navigation.connected();
+  if(op==='navigated')navigation.acknowledged(payload);
+  if(op==='motion-warm')prepareMotion();
+  if(op==='motion-reduced'){
+    reducedMotion=payload===true;
+    if(reducedMotion)flight.destroy();
+  }
+  if(op==='minimize')minimizeToIsland();
   if(op==='maximize')main.isMaximized()?main.unmaximize():main.maximize();
   if(op==='close')main.close();
   if(op==='quit')void requestQuit();
@@ -244,16 +305,15 @@ function owner(e){
 }
 app.whenReady().then(async()=>{
   Menu.setApplicationMenu(null);
+  center.connect();
   session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
-  if(process.platform==='win32'&&!app.commandLine.hasSwitch('user-data-dir')){
+  if(process.platform==='win32'&&!silentProfile&&!customHome){
     registerUpdateShortcut(shell,join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs'),process.execPath);
   }
-  const onRelease=await updateAlerts({home,Notification,icon:asset('tray.png'),open:()=>{
-    if(ready&&!closing)showMain({page:'settings',tab:'updates'});
-  }});
+  const onRelease=await updateAlerts({home,Notification:alerts,icon:asset('tray.png'),open:()=>center.activate('pico-update')});
   studio=new Studio({home,rt,template,emit,onRelease,win:()=>main,settings:applyDisplay,exitToInstall:()=>{
-    closing=true;saveGeometry();tray?.destroy();
+    closing=true;flight.cancel();flight.destroy();saveGeometry();tray?.destroy();
     void Promise.race([studio.close(),new Promise(r=>setTimeout(r,2400))]).finally(()=>app.quit());
   }});
   ipcMain.handle('qa:materials',async(e,items)=>{
@@ -265,7 +325,9 @@ app.whenReady().then(async()=>{
       const w=owner(e);
       if(w===mini){
         if(name!=='get')throw Error('灵动岛只读取概览。');
-        return {ok:true,value:islandState(studio.snapshot())};
+        const island=islandState(studio.snapshot());
+        projectRows=island.projects.length;
+        return {ok:true,value:island};
       }
       return {ok:true,value:await studio.action(name,payload)};
     }catch(err){return {ok:false,error:scrub(err.message,studio.config).slice(0,580)};}
@@ -277,6 +339,8 @@ app.whenReady().then(async()=>{
   ready=true;createMain();applyDisplay();
   installGate.start(ack=>studio.drainForInstall(ack));
   powerMonitor.on('resume',()=>{if(!closing)studio.updates.checkDue();});
+  powerMonitor.on('lock-screen',()=>flight.destroy());
+  powerMonitor.on('suspend',()=>flight.destroy());
   screen.on('display-removed',()=>{setWide(false);if(main&&!main.isDestroyed())main.setBounds(bounds());});
   screen.on('display-metrics-changed',()=>setWide(false));
 }).catch(e=>{dialog.showErrorBox('无法启动 Pico',e.message);closing=true;app.quit();});

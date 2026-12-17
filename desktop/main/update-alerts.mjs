@@ -2,6 +2,7 @@ import {lstatSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {atomic,readJson} from './config.mjs';
 import {isVersion,newer} from './release.mjs';
+import {toastOptions} from './notifications.mjs';
 
 export const picoAppId='io.pico.qa.desktop';
 const toastId='{660EDB1E-96F0-49E6-B42B-484D32419458}';
@@ -30,8 +31,8 @@ export async function updateAlerts({home,Notification,icon,open}) {
     if(!isVersion(version)||(last&&!newer(version,last)))return;
     try{
       if(!Notification.isSupported())return;
-      const toast=new Notification({title:'Pico '+version+' 已发布',body:'点击查看更新进度。重启安装前会先请你确认。',
-        silent:true,icon,id:'pico-update'});
+      const toast=new Notification(toastOptions({title:'Pico '+version+' 已发布',body:'点击查看更新进度。重启安装前会先请你确认。',
+        button:'查看更新',icon,id:'pico-update'}));
       last=version;
       const previous=current;
       current=toast;
@@ -42,7 +43,9 @@ export async function updateAlerts({home,Notification,icon,open}) {
         void atomic(file,JSON.stringify({version})).catch(()=>{});
       };
       toast.once('show',remember);
-      toast.once('click',()=>{remember();open();});
+      const view=()=>{remember();open();};
+      toast.once('click',view);
+      toast.once('action',view);
       // No receipt on delivery failure. The title bar remains available, and
       // the next launch may try again if Windows now accepts notifications.
       toast.once('failed',()=>{if(current===toast)current=null;});

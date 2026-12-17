@@ -1,4 +1,5 @@
 import {DeviceView,DeviceHelp,DeviceReview} from './devices.jsx';
+import {actionItems,targetFor} from '../shared/attention.mjs';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity,ArrowRight,ArrowUpRight,BookOpen,Boxes,ChartNoAxesCombined,Check,CheckCircle2,ChevronDown,ChevronRight,CircleAlert,Command,Copy,Files,Folder,FolderOpen,GitFork,Grid2X2,Home,LayoutDashboard,Layers,Library,LibraryBig,ListChecks,MessagesSquare,Minus,MonitorSmartphone,PanelLeft,PanelsTopLeft,Pin,Plus,Power,RefreshCw,Search,Settings2,Square,SquareTerminal,X} from 'lucide-react';
@@ -34,7 +35,7 @@ class Boundary extends React.Component {
 function Controls(){
   const [max,toggle]=useState(false);
   useEffect(()=>window.qa.on('max',toggle),[]);
-  return <div className="controls">{[['minimize','最小化',Minus],['maximize',max?'还原':'最大化',max?Copy:Square],['close','关闭',X]].map(([id,label,Icon])=><button key={id} className={id} onClick={()=>win(id)} title={label} aria-label={label}><Icon size={id==='maximize'?12:16} strokeWidth={1.6}/></button>)}</div>;
+  return <div className="controls">{[['minimize','最小化',Minus],['maximize',max?'还原':'最大化',max?Copy:Square],['close','关闭',X]].map(([id,label,Icon])=><button key={id} className={id} onMouseEnter={id==='minimize'?()=>win('motion-warm'):undefined} onClick={()=>win(id)} title={label} aria-label={label}><Icon size={id==='maximize'?12:16} strokeWidth={1.6}/></button>)}</div>;
 }
 function TitleBar(){
   const {state:s,pref,act,notify,go}=useApp(),[busy,wait]=useState(false);
@@ -72,12 +73,17 @@ function Sidebar({page}){
   </aside>;
 }
 function Advisory(){
-  const {state,act,open}=useApp();
+  const {state,act,open,locate}=useApp();
   if(state.storageError)return <div className="early-check"><CircleAlert className="amber" size={17}/><span>{state.storageError}</span></div>;
+  const actions=actionItems(state),first=actions[0];
+  if(first)return <div className="early-check pending-action"><CircleAlert className="amber" size={17}/>
+    <div className="grow"><b className="ellipsis" title={first.title}>{actions.length>1?actions.length+' 项需处理':'需处理'} · {first.title}</b>
+      <div className="ellipsis">{first.label}</div></div>
+    <Btn primary small onClick={()=>locate(targetFor(state,first))}>{first.button}</Btn></div>;
   const t=state.tasks.find(x=>x.id===state.advisory?.id);
   if(!t?.deviceCheck?.warnings.length)return null;
   return <div className="early-check"><CircleAlert className="amber" size={17}/><div className="grow"><b className="ellipsis" title={t.title}>运行条件提醒 · {t.title}</b><div className="ellipsis">{t.deviceCheck.warnings.map(r=>r.label+' · '+r.reason).join('，')}。可继续其他步骤。</div></div>
-    <Btn small onClick={()=>open('task',{id:t.id})}>查看检查</Btn><Btn small ghost title="忽略本次提醒" icon={X} onClick={()=>act('advisory.dismiss')}/></div>;
+    <Btn small onClick={()=>open('task',{id:t.id,check:true})}>查看检查</Btn><Btn small ghost title="忽略本次提醒" icon={X} onClick={()=>act('advisory.dismiss')}/></div>;
 }
 function Palette(){
   const {state:s,open,go,dismiss}=useApp();
@@ -113,10 +119,11 @@ function Toast({toast,hide}){
 }
 function App(){
   const [state,update]=useState(null),[route,navigate]=useState({page:'overview',key:0}),[dialog,show]=useState(null),[toast,push]=useState(null),[error,fail]=useState('');
+  const [incoming,receive]=useState(null),[overlay,front]=useState(null);
   const dirty=useRef(false),draft=useRef(null),seq=useRef(1),main=useRef();
   const notify=(text,kind='mint')=>push({text,kind});
-  const dismiss=()=>show(null);
-  const open=(type,props={})=>show({type,props,key:++seq.current});
+  const dismiss=()=>{front(null);show(null);};
+  const open=(type,props={})=>{front(null);show({type,props,key:++seq.current});};
   const go=(page,extra={})=>{
     const change=()=>{dirty.current=false;dismiss();navigate({...extra,page,key:++seq.current});if(main.current)main.current.scrollTop=0;};
     if(dirty.current)return open('confirm',{run:change});
@@ -126,21 +133,51 @@ function App(){
   const copy=async text=>!!(await act('copy',{text}));
   const pref=async change=>{const c=await act('preference',change);if(c)update(s=>({...s,config:c}));};
   const job=async data=>{const id=await act('job',data);if(id)open('job',{id});return id;};
+  function locate(r){
+    if(r.expired){
+      notify('这条通知对应的任务已移出当前项目。请在任务中心查看最新进度。','amber');
+      if(!dialog&&!dirty.current)go('tasks');
+      return;
+    }
+    if(!r.id)return go(r.page||'overview',r);
+    const type=r.job?'job':'task';
+    const pending=state.jobs.filter(j=>j.review);
+    const reviewing=r.job&&pending.some(j=>j.id===r.id);
+    if(dialog?.type===type&&dialog.props?.id===r.id&&(!r.check||dialog.props.check)&&
+      (reviewing||!pending.length)){front(null);return;}
+    const props={id:r.id,check:r.check,behind:reviewing?[]:pending.map(j=>j.review.token)};
+    // Keep a material draft or another editor mounted behind the task.
+    if(dialog&&!['task','job'].includes(dialog.type)){
+      front({type,props,key:++seq.current});
+    }else{
+      if(!dirty.current&&route.page!=='tasks')go('tasks');
+      open(type,props);
+    }
+  }
   useEffect(()=>{
     const off=window.qa.on('state',update);
     const offIsland=mini?()=>{}:window.qa.on('island',()=>{
       const child=window.open(location.href.split('#')[0]+'#mini','pico-hud');
       if(!child)win('island-failed');
     });
+    const offNav=window.qa.on('navigate',receive);
     if(!mini)win('island-ready');
-    const offNav=window.qa.on('navigate',r=>{
-      if(r.page==='intake')open('intake');
-      else if(r.id)open(r.job?'job':'task',{id:r.id});
-      else go(r.page||'overview',r);
-    });
     api('get').then(update).catch(e=>fail(e.message));
     return()=>{off();offNav();offIsland();};
   },[]);
+  useEffect(()=>{
+    if(!mini&&state)win('navigation-ready');
+  },[!!state]);
+  useEffect(()=>{
+    if(!state||!incoming)return;
+    const r=incoming;
+    if(r.page==='intake')open('intake');
+    else if(r.fromNotice)locate(r);
+    else if(r.id)open(r.job?'job':'task',{id:r.id});
+    else go(r.page||'overview',r);
+    if(r.navId)win('navigated',r.navId);
+    receive(null);
+  },[incoming,!!state]);
   useEffect(()=>{
     if(mini)return;
     const hotkey=e=>{
@@ -152,11 +189,14 @@ function App(){
   },[!!state?.config]);
   useEffect(()=>{
     const system=window.matchMedia('(prefers-color-scheme: dark)');
+    const reduce=window.matchMedia('(prefers-reduced-motion: reduce)');
     const apply=()=>{
       const appearance=state?.config?.appearance||'dark';
       document.documentElement.dataset.theme=appearance==='system'?(system.matches?'dark':'light'):appearance;
-      document.documentElement.classList.toggle('motion-off',state?.config?.motion===false);
-    };apply();system.addEventListener('change',apply);return()=>system.removeEventListener('change',apply);
+      document.documentElement.classList.toggle('motion-off',state?.config?.motion===false||reduce.matches);
+      if(!mini)win('motion-reduced',reduce.matches);
+    };apply();system.addEventListener('change',apply);reduce.addEventListener('change',apply);
+    return()=>{system.removeEventListener('change',apply);reduce.removeEventListener('change',apply);};
   },[state?.config?.appearance,state?.config?.motion]);
   useEffect(()=>{draft.current=null;},[state?.config?.workspace]);
   useEffect(()=>{
@@ -167,14 +207,21 @@ function App(){
   },[state?.jobs]);
   if(!state)return mini?null:<div className="failure"><AppLogo size={42}/>{error?<><Note kind="coral">{error}</Note><Btn onClick={()=>location.reload()}>重新加载</Btn></>:<Spinner/>}</div>;
   const Page=sections.find(r=>r[0]===route.page)?.[3]||Overview,Popup=dialog&&popups[dialog.type];
-  const reviewing=state.jobs?.find(j=>j.review);
-  const ctx={state,update,go,open,dismiss,act,copy,job,notify,pref,dirty,draft};
+  const requested=overlay||dialog;
+  const reviews=state.jobs?.filter(j=>j.review)||[];
+  const reviewing=reviews.find(j=>requested?.type==='job'&&j.id===requested.props.id)||
+    reviews.find(j=>!requested?.props?.behind?.includes(j.review.token)),Front=overlay&&popups[overlay.type];
+  const ctx={state,update,go,open,dismiss,act,copy,job,notify,pref,dirty,draft,locate};
   return <AppContext.Provider value={ctx}>{mini?<Mini/>:<>
     {!state.config?<div className="intro"><div className="intro-bar"><Controls/></div><Welcome/></div>:
     <div className="shell"><Sidebar page={route.page}/><div className="stage"><TitleBar/><Advisory/><main ref={main}>
       <Boundary key={route.key}><Page route={route}/></Boundary></main></div></div>}
-    {Popup&&(state.config||dialog.type==='guide')&&<Popup key={dialog.key} {...dialog.props}/>}
-    {reviewing&&<DeviceReview key={reviewing.review.token} job={reviewing}/>}
+    {Popup&&(state.config||dialog.type==='guide')&&!(reviewing&&dialog.type==='job')&&<Popup key={dialog.key} {...dialog.props}/>}
+    {Front&&!reviewing&&<AppContext.Provider value={{...ctx,dismiss:()=>front(null),
+      open:(type,props={})=>front({type,props,key:++seq.current})}}>
+      <Front key={overlay.key} {...overlay.props}/>
+    </AppContext.Provider>}
+    {reviews.map(j=><DeviceReview key={j.review.token} job={j} visible={j===reviewing}/>)}
     <Toast toast={toast} hide={()=>push(null)}/>
   </>}</AppContext.Provider>;
 }

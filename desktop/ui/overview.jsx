@@ -9,7 +9,7 @@ export function TaskAvatar({task,size=34}){
   return <div className={cn('avatar',tone(task.status))} style={{width:size,height:size}}><Icon size={Math.round(size*.51)} strokeWidth={1.8}/></div>;
 }
 export function Scope({task,full=false}){
-  return <span className="scope">{[task.subject,envNames[task.environment],...task.channels.slice(0,full?4:2).map(channel)].filter(Boolean).join(' · ')||task.kind}</span>;
+  return <span className="scope">{[task.subject,envNames[task.environment],...(task.channels||[]).slice(0,full?4:2).map(channel)].filter(Boolean).join(' · ')||task.kind}</span>;
 }
 export function ContinueCase({task,option,small=false}){
   const {job,open}=useApp();

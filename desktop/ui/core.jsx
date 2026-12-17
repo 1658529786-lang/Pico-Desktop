@@ -10,7 +10,7 @@ export const useApp=()=>useContext(AppContext);
 export const cn=(...c)=>c.filter(Boolean).join(' ');
 export const format=n=>!Number.isFinite(n)?'—':n.toLocaleString('zh-CN',{maximumFractionDigits:2});
 export const short=n=>!Number.isFinite(n)?'—':n>=1e9?(n/1e9).toFixed(1)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1000?(n/1000).toFixed(1)+'k':String(Math.round(n));
-export const percent=item=>item?.total?Math.min(100,Math.max(0,Math.round(item.done/item.total*100))):null;
+export const percent=item=>item?.total>0?Math.min(100,Math.max(0,Math.round((Number(item.done)||0)/item.total*100))):null;
 export const envNames={qa:'QA',stage:'预发',product:'生产'};
 export const channel=c=>channels[c]||c;
 export const roleName=id=>({'app-android':'Android','app-ios':'iPhone','wechat-miniapp':'小程序','patient-h5':'患者 H5',

@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Activity,ArrowUpRight,Bell,ChevronDown,ChevronUp,Cpu,EyeOff,Settings2,Smartphone} from 'lucide-react';
-import {win,AppLogo,Provider,cn,useApp,ago,percent,labelStatus,active,Bar,Card,Tabs,Toggle,Btn} from './core.jsx';
+import {win,Provider,cn,useApp,ago,percent,labelStatus,active,Bar,Card,Tabs,Toggle,Btn} from './core.jsx';
+import {IslandMark} from './island-mark.jsx';
 import {hudOptions,quotaText} from '../shared/hud-options.mjs';
 import {progressState} from './task-progress.mjs';
 import './hud.css';
@@ -12,12 +13,13 @@ function Capsule({state:s,wide=false}){
   const {task:t,config:c,devicesOnline:n,pending,activeCount:count,quota:q}=s;
   const h=c.hud,p=percent(t),small=c.compact==='small'&&!wide;
   const busy=active(t)||count>0,showDevices=h.showDevices&&(wide||!small||!t);
-  const title=pending?'等你确认':t?labelStatus(progressState(t)):count?count+' 个会话':'Pico HUD';
+  const progressCount=s.activeProjectCount??s.projects?.filter(item=>active(item)).length??0;
+  const title=pending?'等你确认':s.sleeping?(t?'暂无执行中任务':'暂无任务'):progressCount>1?progressCount+' 项执行中':t?labelStatus(progressState(t)):count?count+' 个会话':'Pico HUD';
   const alt=!showDevices&&h.showQuota&&q&&!small;
   return <div className={cn('island-cap',small&&'slim')}>
-    <AppLogo size={small?22:25}/>
-    <span className={cn('island-live',pending&&'waiting')}>{pending?<Bell size={14}/>:<Pulse on={busy}/>}<b>{title}</b></span>
-    {p!=null&&<strong className="island-number">{p}%</strong>}
+    <IslandMark size={small?22:25} motion={c.motion} sleeping={s.sleeping}/>
+    <span className={cn('island-live',pending&&'waiting')}>{pending?<Bell size={14}/>:!s.sleeping&&<Pulse on={busy}/>}<b>{title}</b></span>
+    {p!=null&&progressCount<2&&!s.sleeping&&<strong className="island-number">{p}%</strong>}
     <span className="spacer"/>
     {showDevices?<span className="island-device"><Smartphone size={14}/>{n??'–'}</span>:
       alt?<span className="island-device">{quotaText(q.used,h.quotaMode)}</span>:
@@ -28,7 +30,7 @@ function Capsule({state:s,wide=false}){
 export function Mini(){
   const {state:s}=useApp(),[wide,setWide]=useState(false),[bottom,setBottom]=useState(false);
   const timer=useRef(),drag=useRef();
-  const {task:t,config:c,quota:q}=s,h=c.hud;
+  const {config:c,quota:q}=s,h=c.hud,projects=s.projects||[];
   const show=(page,options={})=>win('show',{page,...options});
   const settings=()=>show('agents',{tab:'display'});
   useEffect(()=>{
@@ -42,14 +44,10 @@ export function Mini(){
     if(!drag.current)return;
     drag.current=null;
     win('drag',moved?'end':'cancel');
-    if(!moved){
-      if(h.expand==='click')expand(!wide);
-      else show('agents');
-    }
+    if(!moved)win('activate');
   };
-  const p=percent(t);
   return <div className={cn('island',wide&&'opened',bottom&&'bottom')} onMouseEnter={enter} onMouseLeave={leave}>
-    <button className="island-trigger" aria-expanded={wide} aria-label="Pico HUD" onPointerDown={e=>{
+    <button className="island-trigger" aria-expanded={wide} aria-label="Pico HUD" onClick={e=>{if(e.detail===0)win('activate');}} onPointerDown={e=>{
        if(e.button!==0)return;
        clearTimeout(timer.current);e.currentTarget.setPointerCapture(e.pointerId);
        drag.current={x:e.screenX,y:e.screenY,moved:false};win('drag','start');
@@ -60,11 +58,19 @@ export function Mini(){
     }} onPointerUp={()=>end(drag.current?.moved)} onPointerCancel={()=>end()} onLostPointerCapture={()=>end()}
        onContextMenu={e=>{e.preventDefault();settings();}}><Capsule state={s} wide={wide}/></button>
     {wide&&<div className="island-main">
-      {h.showTask&&<button className="island-task" onClick={()=>show('tasks',t?{id:t.id,job:t.job}:{})}>
-        <div><strong className="ellipsis">{t?.title||'暂无测试任务'}</strong><ArrowUpRight size={14}/></div>
-        <div><span className="ellipsis">{t?.step||labelStatus(t?.status)||'在任务中心查看进度'}</span><small>{t?.total?t.done+' / '+t.total:'任务中心'}</small></div>
-        <Bar value={p||0} size={4} color={s.pending?'amber':'mint'}/>
-      </button>}
+      {h.showTask&&<section className={cn('island-projects',projects.length>1&&'multiple')} aria-label="测试项目进度">
+        {projects.length>1&&<button className="island-section" onClick={()=>show('tasks')}>测试进度 · {s.projectCount}<span className="spacer"/>查看全部<ArrowUpRight size={13}/></button>}
+        {(projects.length?projects:[null]).map((t,i)=>{
+          const p=percent(t),label=t?labelStatus(progressState(t)):'任务中心';
+          const hint=t?.step||label;
+          return <button key={t?.id||'none'} className="island-task" onClick={()=>show('tasks',t?{id:t.id,job:t.job}:{})}>
+            <div><strong className="ellipsis">{t?(h.privateTitles&&projects.length>1?t.title+' '+(i+1):t.title):'暂无测试任务'}</strong>
+              {t?.actionRequired?<small className="island-action">需处理</small>:p!=null?<b className="island-percent">{p}%</b>:<ArrowUpRight size={14}/>}</div>
+            <div><span className="ellipsis">{t?hint:'在任务中心查看进度'}</span><small>{t?.total?(t.done??0)+' / '+t.total:hint===label?'':label}</small></div>
+            <Bar value={p??0} size={projects.length>1?3:4} color={t?.actionRequired?'amber':'mint'}/>
+          </button>;
+        })}
+      </section>}
       {h.showDevices&&<button className="island-hardware" onClick={()=>show('system')}>
         <Smartphone size={15}/>在线设备 <b>{s.devicesOnline??'–'}</b><i/><Cpu size={15}/>进程 <b>{s.processes??'–'}</b><span className="spacer"/><ArrowUpRight size={14}/>
       </button>}
@@ -124,7 +130,7 @@ export function HudSettings(){
         {choices('opacity','不透明度',[[80,'80%'],[90,'90%'],[100,'100%']])}
         {switches('topmost','窗口置顶','在其他窗口上方显示，不切换输入焦点。')}
       </>:panel==='content'?<>
-        {switches('showTask','测试进度','优先展示置顶任务和正在运行的任务。')}
+        {switches('showTask','测试进度','展开后最多显示 5 个项目，点击进度可查看对应任务。')}
         {switches('showDevices','在线设备与进程')}
         {switches('showSessions','近期会话','优先展示正在工作的会话。',!c.agentHud)}
         {h.showSessions&&c.agentHud&&choices('sessionCount','会话数量',[[1,'1 条'],[3,'3 条'],[5,'5 条']])}
@@ -142,8 +148,8 @@ export function HudSettings(){
           {!providers.length&&<p className="sub">发现本机可用的会话后，来源会自动列在这里。</p>}
         </>}
       </>:<>
-        {switches('needsInput','等待确认','Pico 在后台时，提醒你确认测试设备。')}
-        {switches('taskFinished','任务结束','当前展示的任务完成或失败时通知。')}
+        {switches('needsInput','等待确认','Pico 在后台时，点击通知可直接核对开测范围、安装选项或待办步骤。')}
+        {switches('taskFinished','任务结束','项目完成或失败时，点击通知查看结果。')}
         {choices('quotaAlert','额度已用提醒',[[0,'关闭'],[80,'80%'],[90,'90%'],[95,'95%']])}
       </>}
     </div>

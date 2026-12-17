@@ -29,10 +29,11 @@ export function quotaText(used,mode){
   const n=Math.max(0,Math.min(100,used));
   return Math.round(mode==='consumed'?n:100-n)+'%';
 }
-export function islandShape(config,wide){
+export function islandShape(config,wide,taskCount=1){
   const h=hudOptions(config?.hud),small=config?.compact==='small';
   if(!wide)return {width:small?204:286,height:small?44:50};
   const sessions=config?.agentHud&&h.showSessions;
-  const height=109+(h.showTask?91:0)+(h.showDevices?48:0)+(sessions?33+40*h.sessionCount:0)+(config?.agentHud&&h.showQuota?46:0);
+  const rows=Math.min(5,Math.max(1,Math.trunc(taskCount)||1));
+  const height=109+(h.showTask?(rows===1?91:rows*65+30):0)+(h.showDevices?48:0)+(sessions?33+40*h.sessionCount:0)+(config?.agentHud&&h.showQuota?46:0);
   return {width:372,height};
 }

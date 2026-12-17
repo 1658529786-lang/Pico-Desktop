@@ -165,15 +165,17 @@ function ToolArt({ide,offline}){
   </svg>;
 }
 const choices=[['web','Web 浏览器'],['android','Android 真机'],['ios','iPhone 真机'],['phone','真机（不限系统）'],['mini','微信开发者工具']];
-function InstallWechat({job}){
-  const {act}=useApp(),{token,version,size,path}=job.review;
+function InstallWechat({job,visible}){
+  const {act,state}=useApp(),{token,version,size,path}=job.review;
+  const title=state.tasks.find(t=>t.id===job.taskId)?.title;
   const [pending,setPending]=useState(false);
   const answer=async approved=>{
     if(pending)return;
     setPending(true);
     try{await act('job.confirmInstall',{id:job.id,token,approved});}finally{setPending(false);}
   };
-  return <Modal title="安装微信开发者工具？" icon={Download} subtitle="本次小程序测试缺少适配的 IDE" width={510}
+  if(!visible)return null;
+  return <Modal title="安装微信开发者工具？" icon={Download} subtitle={title?title.slice(0,60)+' · 小程序测试':'本次小程序测试缺少适配的 IDE'} width={510}
     close={()=>answer(false)} footer={<><Btn ghost disabled={pending} onClick={()=>answer(false)}>暂不安装</Btn><span className="spacer"/>
     <Btn primary icon={Download} disabled={pending} onClick={()=>answer(true)}>下载并安装</Btn></>}>
     <div className="wechat-install"><ToolArt ide/><div><b>微信开发者工具</b><p className="sub">Windows x64 · {version} · 约 {Math.round(size/1048576)} MB</p></div></div>
@@ -182,8 +184,8 @@ function InstallWechat({job}){
     <Note>装好后自动检查本机环境。首次使用可能需要微信扫码。暂不安装时，小程序测试会保留为待办，其他测试可继续。</Note>
   </Modal>;
 }
-export function DeviceReview({job}){
-  return job.review.kind==='wechat'?<InstallWechat job={job}/>:<DeviceSelection key={job.review.token} job={job}/>;
+export function DeviceReview({job,visible=true}){
+  return job.review.kind==='wechat'?<InstallWechat job={job} visible={visible}/>:<DeviceSelection visible={visible} key={job.review.token} job={job}/>;
 }
 const deploymentLabels={deployed:'已确认部署',merged:'已合并待部署',unmerged:'确认未合并',unknown:'无法核实'};
 function ScopeSummary({subject,environment,deployments}){
@@ -216,7 +218,7 @@ function ScopeSummary({subject,environment,deployments}){
   </section>;
 }
 
-function DeviceSelection({job}){
+function DeviceSelection({job,visible}){
   const {state:s,act}=useApp();
   const {items,token,subject,environment,extra,analyzing,analysis,suggested,error}=job.review;
   const [editing,edit]=useState(false),[picked,pick]=useState(job.review.needs),[note,write]=useState('');
@@ -250,6 +252,7 @@ function DeviceSelection({job}){
     }
     finally{wait('');}
   };
+  if(!visible)return null;
   const subtitle=task?.title&&task.title!==task.id?task.title.slice(0,56):'请核对本次测试范围';
   const title=analyzing?'重新分析需求':editing?'调整测试设备':job.review.change?'确认范围变更':extra?'确认新增测试设备':'确认开测范围';
   return <Modal title={title} icon={editing?Settings2:ShieldCheck} subtitle={subtitle} width={690}

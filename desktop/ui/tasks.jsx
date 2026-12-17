@@ -210,7 +210,7 @@ function CaseGuide({task,options}){
     </div>)}
   </div>;
 }
-export function TaskDetail({id}){
+export function TaskDetail({id,check=false}){
   const {state:s,open,pref,act,job}=useApp();
   const live=s.tasks.find(t=>t.id===id);
   const running=s.jobs.find(j=>j.type==='codexTest'&&j.taskId===id&&active(j));
@@ -245,12 +245,13 @@ export function TaskDetail({id}){
       <div className="grow"><div className="row"><Status value={progressState(t)}/><Scope task={t} full/></div><p className="selectable">{running?.dispatchPending?running.note:t.step}</p></div>
       {!external&&!t.runningCase&&<TaskActions run={running} task={t} modal/>}</div>
     {action&&data?.background?.summary&&<Note kind="amber"><Reply text={data.background.summary}/></Note>}
+    {check&&<DeviceCheck task={t}/>}
     <CaseGuide task={t} options={options}/>
     {t.resumeIssue&&<Note kind="amber">{t.resumeIssue}</Note>}
     {t.reportOutdated&&<Note>已有新的执行记录。历史报告仍保留，可在「报告」中重新生成。</Note>}
     {external&&<Note>{id.startsWith('chat-prd-')?'执行会话正在处理这张派单。可通过「需求会话」查看进度，无需再启动。':'任务已由其他进程接管，可在原入口查看进度。'}</Note>}
     {t.status==='paused'&&<Note>已保留任务编号和回执。继续时会先核对进度，再处理剩余步骤。</Note>}
-    <DeviceCheck task={t}/>
+    {!check&&<DeviceCheck task={t}/>}
     {!!t.gapCount&&<Note kind="amber">还有 {t.gapCount} 处原文待核对。Codex 运行时会先核对原文，在「验收项」中可查看详情。</Note>}
     <Tabs className="full" value={tab} options={opts} onChange={choose}/>
     {req.error&&<Note kind="amber">{req.error}</Note>}
