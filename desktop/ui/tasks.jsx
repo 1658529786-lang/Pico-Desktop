@@ -181,14 +181,14 @@ function CodexFlow({job,live}){
 function DispatchRows({items,criteria}){
   return <div className="stack">{items.map(d=><details key={d.id+d.attempt} className="disclosure">
     <summary><ChevronRight size={14}/><div className="grow"><strong className="ellipsis">{roleName(d.role)||channel(d.channel)||'执行派单'} <span className="sub">· 第 {d.attempt} 轮</span></strong>
-      <div className="sub ellipsis" title={d.step}>{d.step}</div></div><Status value={d.status} label={d.status==='blocked'?'受阻':undefined}/></summary>
+      <div className="sub ellipsis" title={d.step}>{d.step}</div></div><Status value={d.status} label={d.canceled?'已取消':d.status==='blocked'?'受阻':undefined}/></summary>
     <div className="details-body selectable">
       <LabelValue label="最新动作">{d.step}</LabelValue>
       {d.note&&<LabelValue label="进度备注">{d.note}</LabelValue>}
       {d.checks.length>0&&<LabelValue label="验收项">{d.checks.map(id=>checkLabel(id,criteria)).join('、')}</LabelValue>}
       {(d.reportedDone+d.reportedPending)>0&&<LabelValue label="进度上报">{d.reportedDone} 已完成 · {d.reportedPending} 待办</LabelValue>}
       {!!d.resources.length&&<LabelValue label="资源">{d.resources.join(' · ')}</LabelValue>}
-      <LabelValue label="回执">{d.hasReceipt?'本轮已收到':'尚无有效回执'} · {fmtTime(d.at,true)}</LabelValue>
+      <LabelValue label="回执">{d.canceled?'未领单，已取消':d.hasReceipt?'本轮已收到':'尚无有效回执'} · {fmtTime(d.at,true)}</LabelValue>
       <details><summary>技术信息</summary>
         <LabelValue label="派单编号">{d.id} <CopyBtn text={d.id}/></LabelValue>
         {d.chatId&&<LabelValue label="执行聊天">{d.chatId} <CopyBtn text={d.chatId}/></LabelValue>}
@@ -260,6 +260,10 @@ export function TaskDetail({id,check=false}){
       <Breakdown items={[[t.unit||'完成进度',t.total?t.done+' / '+t.total:'—','mint'],
         ...t.personal?[['执行记录',t.runCount],['待处理用例',t.caseBlocks,t.caseBlocks?'amber':'dim']]:
           [['已收回执',t.receipts],['受阻派单',t.blocked,t.blocked?'amber':'dim']],['报告结论',t.verdict||'—']]}/>
+      {t.progressKind==='dispatch'&&<div className="row wrap sub"><span>已结束 {t.ended??0}</span><span>附证据引用 {t.withEvidence??0}</span>
+        <span className="mint">通过 {t.passed??0}</span><span>未通过 {t.failed??0}</span>
+        {!!t.errors&&<span>异常 {t.errors}</span>}{!!t.skipped&&<span>已跳过 {t.skipped}</span>}
+        {!!t.stoppedCount&&<span>已停止 {t.stoppedCount}</span>}{!!t.canceled&&<span>历史取消 {t.canceled} · 不计入当前范围</span>}</div>}
       <Note>{t.progressKind==='dispatch'?'每张派单只计最新一轮。收到有效通过或失败回执才算有结论。':t.progressKind==='case'?'按计划内用例的最新执行结论统计进度。':'验收项等待拆解或补充。'} 进度和业务验收结论分开统计。</Note>
       {t.service&&<LabelValue label="服务队列">{t.service.step} · 待处理 {t.service.queued}</LabelValue>}
       <CardTitle>常用操作</CardTitle><div className="action-grid">{commands.map(([type,label,Icon])=><Btn icon={Icon} key={type} onClick={()=>type==='knowledge'?open('knowledge',{id}):job({type,taskId:id})}>{label}</Btn>)}</div>
@@ -339,9 +343,11 @@ function MiniCheck({check}){
   const titles={discover:'查找微信开发者工具',checking:'检查小程序环境',connecting:'验证调试连接',
     repair:'Codex 正在检查环境',ready:'小程序环境可用',attention:'小程序环境待处理',skipped:'暂未安装开发者工具'};
   return <div className="mini-check" role="status"><b>{titles[stage]}</b>
-    <div>{[['ide','开发工具'],['python','Minium'],['source','前端版本'],['login','微信登录'],['runtime','调试连接']].map(([key,label])=>
+    <div>{[['ide','开发工具'],['source','前端版本'],['login','微信登录'],['runtime','模拟器页面']].map(([key,label])=>
       <span key={key} className={check[key]||''}><i/>{label}<small>{check[key]==='ok'?'通过':check[key]==='warn'?'待处理':'待查'}</small></span>)}</div>
     {message&&<p>{message}</p>}
+    {check.paths&&<details><summary>查看本轮工程和工具</summary><p>前端工程　{check.paths.project}</p>
+      <p>开发工具　{check.paths.ide}</p><p>可选自动化解释器　{check.paths.python}</p></details>}
   </div>;
 }
 export function JobDetail({id}){
@@ -408,6 +414,13 @@ export function JobDetail({id}){
     {j.workflow&&<div role="status" className={cn('row','sub',!j.workflow.verified&&'amber')}><Dot kind={j.workflow.verified?'mint':'amber'}/>{j.workflow.text}</div>}
     {auto&&j.deviceAnalysis&&<details className="disclosure"><summary><ChevronRight size={14}/><strong>设备复核</strong></summary><div className="details-body review-analysis"><p>{j.deviceAnalysis}</p></div></details>}
     {auto&&j.miniCheck&&<MiniCheck check={j.miniCheck}/>}
+    {auto&&j.repair?.label&&<div className="row wrap sub" role="status">
+      <Dot kind={j.repair.state==='verified'?'mint':j.repair.state==='manual'?'amber':'dim'}/>
+      <strong>{j.repair.label}</strong>
+      <span>{({diagnosing:live?'正在排查':'排查已暂停',verified:'连接已复验',manual:'等待本人操作',waiting:'等待恢复'})[j.repair.state]||'保留原任务'}</span>
+      {j.repair.count>1&&<span>{j.repair.count} 项共用一次排查</span>}
+      {j.repair.guide&&<span>参考 {j.repair.guide}</span>}
+    </div>}
     <CaseGuide task={ready} options={options}/>
     {j.type==='run'&&!live&&ready?.resumeIssue&&<Note kind="amber">{ready.resumeIssue}</Note>}
     {(isNew||auto)&&ready&&<DeviceCheck task={ready} compact/>}

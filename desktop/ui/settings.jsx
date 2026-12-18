@@ -60,7 +60,7 @@ function Options({options,set,group,brief=false}){
     </div>
     {group==='gitlab'&&<><SwitchRow title="同步团队知识库" value={options.syncNotes} onChange={syncNotes=>set({syncNotes})} desc="health-ai/qa-knowledge · 启动、提测和每 15 分钟检查更新。只在你确认后推送所选笔记。"/><div className="helper"><ShieldCheck size={14}/>内置项目会用同一令牌同步签名的团队用例和脚本。移除令牌后保留本机副本。</div></>}
     {mini&&<><button type="button" className="link" aria-expanded={custom} onClick={()=>expand(!custom)}>{custom?'收起可选设置':'自定义 IDE、工程、端口和账号'} {custom?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>
-      <Note>确认小程序测试后，Pico 会用本人 GitLab 令牌核对前端，按主体和环境准备代码。缺少适配的微信开发者工具时，单独征得授权再下载。安装完成后自动检查登录、基础库和调试连接。</Note></>}
+      <Note>确认小程序测试后，Pico 会用本人 GitLab 令牌核对前端，按主体和环境准备代码。缺少适配的微信开发者工具时，单独征得授权再下载。本轮已核实的工程自动信任并运行。定位等原生授权会自动处理，随后核对模拟器实际页面。</Note></>}
       {group==='service'&&<Note>PMS 令牌仅用于已授权的项目接口。提交 PRD 链接无需填写，Codex 会使用浏览器读取正文。</Note>}
       {group==='ios'&&<Note>Windows 需能识别 iPhone。WebView 需开启“Web 检查器”，原生操作另需已签名的 WDA。</Note>}
     {group==='source'&&<Note>仓库根目录用于 GitLab 同步与白盒执行。配置自定义目录后，请先核对已有项目也已支持该路径选项。</Note>}

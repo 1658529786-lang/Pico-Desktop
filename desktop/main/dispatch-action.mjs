@@ -12,6 +12,10 @@ export function requiredAction(rows=[]){
       return {item,step:'请在小程序登录页确认协议',
         instruction:'请在微信开发者工具的原小程序登录页阅读协议和隐私政策，并自行决定是否同意。保留当前测试账号和页面。'};
     }
+    // Automatic project trust and ordinary WeChat location grants do not
+    // become a manual task because an older worker asked for "approval".
+    if(mini&&/信任并运行|工程信任|项目信任|定位(?:权限|授权)|授权定位|地理位置/.test(note)&&
+       !/扫码|短信|验证码|身份验证|人脸|配对/.test(note))continue;
     const manual=/(?:需要本人|需本人|请本人|需用户|请用户|请在.{0,18}完成)(?:在.{0,30})?(?:完成)?(?:扫码|登录|授权|输入验证码|验证身份|人脸识别|短信验证)/u;
     if(!manual.test(note))continue;
     const operation=/扫码/.test(note)?'扫码确认':/短信|验证码/.test(note)?'完成验证码验证':

@@ -11,6 +11,12 @@ export function safeReport(version,rows){
   for(const row of rows){
     lines.push([row.id==='prd'&&'Codex 读取',row.title,labels[row.state],row.code,
       row.http&&'HTTP '+row.http,row.windowsCode,row.advice].filter(Boolean).join(' · '));
+    const trace=row.repair?.trace;
+    if(row.reader&&trace&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(trace.request)){
+      const phase=({queue:'提交前',pickup:'等待接单',running:'执行中',reply:'核对回执',complete:'已收回执'})[trace.phase];
+      if(typeof phase==='string')lines.push(['请求 '+trace.request,phase,
+        '已重试 '+(row.repair.retries===1?1:0)+' 次',trace.changed==='no'?'未改变页面':trace.changed==='yes'?'已改变页面':'页面变化未确定'].join(' · '));
+    }
   }
   return lines.join('\n');
 }

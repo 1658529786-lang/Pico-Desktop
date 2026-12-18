@@ -1,9 +1,10 @@
 import React,{useState,useEffect,useMemo} from 'react';
 import {ArrowUpRight,Check,CircleCheck,ClipboardCheck,Code2,Database,Download,ExternalLink,Folder,FolderOpen,GitBranch,GitCommitHorizontal,GitFork,KeyRound,MessagesSquare,RefreshCw,Server,ShieldCheck,SquareTerminal,X} from 'lucide-react';
 import {api,cn,useApp,format,short,fmtTime,active,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,SearchBox,Select,Field,Modal,useRequest,Provider,Breakdown,LabelValue,Pager,TextResult,envNames} from './core.jsx';
-import {envChoices} from './settings.jsx';
+import {envChoices,subjects} from './settings.jsx';
+import {sourceRef} from '../shared/source-refs.mjs';
 const groups={healthhospital:'后端','hospital-web':'前端'};
-const defaultRef=environment=>({qa:'develop',stage:'release'})[environment]||'';
+const defaultRef=(full,subject,environment,channel)=>sourceRef(full,{subject,environment},channel);
 function GroupSummary({group,count,local}){
   const {act}=useApp(),back=group==='healthhospital';
   const Icon=back?Database:Code2;
@@ -19,14 +20,19 @@ export function Repos(){
   const local=useRequest(()=>api('git.local'),[s.root,last?.finished],{keep:true});
   const [remote,setRemote]=useState(null),[busy,wait]=useState(false),[q,set]=useState(''),[group,filter]=useState('all'),[offset,page]=useState(0);
   const [marked,mark]=useState({}),[environment,setEnv]=useState(s.config.environment);
+  const [subject,setSubject]=useState(s.config.subject||''),[channel,setChannel]=useState('h5');
   const selected=Object.entries(marked).map(([full,branch])=>({full,branch}));
+  const changeScope=(region,env,client)=>{
+    setSubject(region);setEnv(env);setChannel(client);
+    mark(Object.fromEntries(selected.map(r=>[r.full,defaultRef(r.full,region,env,client)])));
+  };
   const all=new Map();
   for(const v of remote?.items||[])all.set(v.full,v);
   for(const v of local.data||[])all.set(v.full,{...all.get(v.full),...v});
   const rows=[...all.values()].filter(r=>(group==='all'||group==='local'&&r.exists||group===r.group||group==='selected'&&Object.hasOwn(marked,r.full))&&r.full.toLowerCase().includes(q.trim().toLowerCase()));
   const toggle=r=>{
     const next={...marked};
-    if(Object.hasOwn(next,r.full))delete next[r.full];else next[r.full]=defaultRef(environment);
+    if(Object.hasOwn(next,r.full))delete next[r.full];else next[r.full]=defaultRef(r.full,subject,environment,channel);
     mark(next);
   };
   const load=async()=>{
@@ -51,8 +57,11 @@ export function Repos(){
     <div className="row filter-row"><Tabs options={[['all','全部',all.size],['healthhospital','后端'],['hospital-web','前端'],['local','本地'],['selected','已选',selected.length]]} value={group} onChange={filter}/>
       <div className="spacer"/><SearchBox value={q} onChange={set} placeholder="搜索组或项目名称"/></div>
     <Card className="tight repo-card">
-      <div className="row inside wrap"><span className="sub">目标环境</span><Select aria-label="仓库目标环境" value={environment} options={envChoices} onChange={v=>{setEnv(v);mark(Object.fromEntries(selected.map(r=>[r.full,defaultRef(v)])));}}/>
-      <small>{defaultRef(environment)?'默认 '+defaultRef(environment):'请指定实际发布分支'}</small><span className="spacer"/>
+      <div className="row inside wrap"><span className="sub">主体</span>
+        <Select aria-label="仓库主体" value={subject} options={[['','选择主体'],...subjects.slice(1)]} onChange={v=>changeScope(v,environment,channel)}/>
+        <span className="sub">环境</span><Select aria-label="仓库目标环境" value={environment} options={envChoices} onChange={v=>changeScope(subject,v,channel)}/>
+        {Object.hasOwn(marked,'hospital-web/hospital-uni')&&<Select aria-label="患者端" value={channel} options={[['h5','患者 H5'],['app','患者 App']]} onChange={v=>changeScope(subject,environment,v)}/>}
+        <span className="spacer"/>
       {last&&<Btn small ghost icon={SquareTerminal} onClick={()=>open('job',{id:last.id})}>{pending?'正在同步':'同步记录'}</Btn>}
       <Btn small ghost icon={RefreshCw} busy={local.busy} title="扫描本地仓库" onClick={local.reload}/></div>
       {rows.length?<div className="repo-list">{rows.slice(offset,offset+15).map(r=>{
@@ -65,7 +74,7 @@ export function Repos(){
           {checked?<div className="branch-input"><GitBranch size={14}/><input value={marked[r.full]} aria-label={r.full+' 分支'} onChange={e=>change(e.target.value)} placeholder="远端分支"/>
             <Btn small ghost icon={ArrowUpRight} title="选择远端分支" disabled={!ready} onClick={()=>open('branch',{repo:r,change})}/></div>:<span className="sub ellipsis">{r.branch?'默认 '+r.branch:''}</span>}
           <span className={cn('row repo-state',r.exists?'mint':'sub')}><Dot kind={r.exists?'mint':'dim'}/>{r.exists?'本地':'远端'}</span>
-          <Btn small ghost icon={GitCommitHorizontal} title="核对本地提交" disabled={!r.exists} onClick={()=>open('commit',{repo:r,branch:marked[r.full]||defaultRef(environment)})}/>
+          <Btn small ghost icon={GitCommitHorizontal} title="核对本地提交" disabled={!r.exists} onClick={()=>open('commit',{repo:r,branch:marked[r.full]||defaultRef(r.full,subject,environment,channel)})}/>
           <Btn small ghost icon={FolderOpen} title="打开本地目录" disabled={!r.exists} onClick={()=>act('open',{kind:'repo',full:r.full})}/>
         </div>;
       })}</div>:<Empty icon={GitFork} title={busy||local.busy?'正在读取仓库…':all.size?'没有匹配的仓库':remote?'尚未发现仓库':'连接自己的 GitLab 账号'}
@@ -75,10 +84,10 @@ export function Repos(){
     </Card>
     <div className="repo-footer"><div className="grow"><b>已选 {selected.length} 项</b>
       {selected.length>0&&<button className="link" onClick={()=>mark({})}>清空</button>}
-      <div className={cn('sub ellipsis',missing&&'amber')} title={s.root}>{missing?'请先补全已选仓库的远端分支':s.root}</div></div>
+      <div className={cn('sub ellipsis',missing&&'amber')} title={s.root}>{missing?'选择主体或核对未匹配仓库的远端分支':s.root}</div></div>
       <Btn icon={Download} disabled={!ready||!selected.length||missing||pending} onClick={sync}>{pending?'同步中…':'克隆或更新'}</Btn>
-      <Btn primary disabled={!selected.length||!allLocal||missing||pending} title={allLocal?'生成可审核的白盒说明':'请先将已选仓库克隆到本机'} onClick={()=>open('brief',{repos:selected,environment})}><Provider id="claude" size={16}/>交给 CC</Btn>
-    </div><p className="footnote">同步会获取远端分支。仅在当前分支相同、工作区干净且允许快进时更新本地文件。用于白盒分析的提交与实际部署版本需分别核对。</p>
+      <Btn primary disabled={!selected.length||!allLocal||missing||pending} title={allLocal?'生成可审核的白盒说明':'请先将已选仓库克隆到本机'} onClick={()=>open('brief',{repos:selected,environment,region:subject})}><Provider id="claude" size={16}/>交给 CC</Btn>
+    </div><p className="footnote">按主体、环境和仓库匹配分支。只读取远端代码，保留已有分支和工作区。用于白盒分析的提交与实际部署版本需分别核对。</p>
   </Page>;
 }
 export function BranchPicker({repo,change}){
@@ -107,9 +116,9 @@ export function CommitDetail({repo,branch}){
       <Note kind={r.commit===r.remoteCommit&&!r.dirty?'mint':'amber'}>{r.commit===r.remoteCommit&&!r.dirty?'本地已跟踪内容与目标引用一致。':'本地工作树与目标可能存在差异。'} 此处读取本地记录的远端引用，最新提交请先同步。</Note></>}
   </Modal>;
 }
-export function Brief({repos,environment}){
+export function Brief({repos,environment,region}){
   const {state:s,open,act}=useApp();
-  const [subject,set]=useState(s.config.subject),[question,write]=useState(''),[taskId,choose]=useState(''),[text,show]=useState(''),[busy,wait]=useState(false);
+  const [subject,set]=useState(region||s.config.subject),[question,write]=useState(''),[taskId,choose]=useState(''),[text,show]=useState(''),[busy,wait]=useState(false);
   const generate=async()=>{
     wait(true);
     try{const r=await act('git.brief',{repos,subject,environment:envNames[environment],question,taskId});if(r)show(r);}finally{wait(false);}

@@ -1,6 +1,14 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.1.5',[
+    '小程序按本轮主体和环境取得对应前端。微信开发者工具自动信任已核实的测试工程，模拟器自动处理定位等原生授权。',
+    '环境故障交由 Codex 按需排查，同一故障合并处理。恢复后沿原任务继续，历史取消单单独统计。',
+    '保留拖动灵动岛时的尺寸和展开状态。'
+  ]],
+  ['1.1.4',[
+    '修复拖动灵动岛时窗口忽大忽小的问题。松开鼠标后，灵动岛保持拖动前的展开或收起状态。'
+  ]],
   ['1.1.3',[
     '粘贴需求链接后由 Codex 桌面端读取。优先复用已登录的 Chrome 或 Edge，支持定位原型页并保留提测说明。',
     '正文已读全时，示例图片里被遮挡的无关字段不影响登记。',

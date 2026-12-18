@@ -1,5 +1,5 @@
 import {islandShape} from '../shared/hud-options.mjs';
-import {islandState} from './island.mjs';
+import {draggedIsland,islandState} from './island.mjs';
 import {notificationCenter} from './notifications.mjs';
 import {DesktopNavigation} from './navigation.mjs';
 import {IslandMotion} from './island-motion.mjs';
@@ -48,7 +48,7 @@ const alerts=silentProfile?{isSupported:()=>false}:Notification;
 const center=notificationCenter({Notification:alerts,icon:asset('tray.png'),
   open:tag=>navigation.activate(tag),flash:()=>{if(!silentProfile)main?.flashFrame(true);}});
 const flight=new IslandMotion({BrowserWindow,ipcMain,preload:join(base,'main/motion-preload.cjs')});
-let lastRect,reducedMotion=false;
+let lastRect,miniFrame,reducedMotion=false;
 const canFly=()=>!closing&&studio?.config?.overlay&&studio.config.motion!==false&&
   !reducedMotion&&mini&&!mini.isDestroyed()&&mini.isVisible()&&!drag;
 function prepareMotion(){
@@ -84,13 +84,40 @@ function miniBounds(wide=false){
   const y=clamp(a?bottom?a.y+a.height-height:a.y:area.y+12,area.y,area.y+area.height-height);
   return {bounds:{x:isolated?-12000:x,y:isolated?-12100:y,width,height},bottom};
 }
+function placeIsland(rect){
+  mini.setBounds(rect,false);
+  // Windows can use the previous monitor's scale for the first move across
+  // displays. Reapply the same layout once, ignoring rounding at both edges.
+  const actual=mini.getBounds();
+  if(Math.abs(actual.width-rect.width)>2||Math.abs(actual.height-rect.height)>2)
+    mini.setBounds(rect,false);
+  miniFrame=rect;
+}
 function setWide(wide) {
   if(!mini||mini.isDestroyed()||drag)return;
   expanded=wide;
   const result=miniBounds(wide);
   if(!wide)anchor=result.bounds;
-  mini.setBounds(result.bounds,false);
+  placeIsland(result.bounds);
   send(mini,'wide',{wide,bottom:result.bottom});
+}
+function dragIsland(phase){
+  if(phase==='start'){
+    if(!drag&&miniFrame&&anchor)drag={origin:screen.getCursorScreenPoint(),frame:miniFrame,anchor};
+    return;
+  }
+  if(!drag||!['move','end','cancel'].includes(phase))return;
+  if(phase==='cancel'&&!drag.last){drag=null;return;}
+  const drop=phase!=='move';
+  const cursor=phase==='cancel'?drag.last:screen.getCursorScreenPoint();
+  drag.last=cursor;
+  const area=drop&&!isolated?screen.getDisplayNearestPoint(cursor).workArea:null;
+  const next=draggedIsland(drag,cursor,area);
+  anchor=next.anchor;
+  if(next.frame.x!==miniFrame.x||next.frame.y!==miniFrame.y)placeIsland(next.frame);
+  // Keep the open panel (or the collapsed capsule) exactly as it was.
+  // Save only the capsule's anchor, never the height of an expanded panel.
+  if(drop){drag=null;saveGeometry();}
 }
 function restrict(window) {
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -150,7 +177,7 @@ function permitIsland({url,frameName}){
   if(url!==islandURL||frameName!=='pico-hud'||!requested||closing||!studio?.config?.overlay||
       mini&&!mini.isDestroyed()||main.webContents.getURL()!==pathToFileURL(html).href)return {action:'deny'};
   const r=miniBounds();
-  anchor=r.bounds;expanded=false;
+  miniFrame=anchor=r.bounds;expanded=false;
   return {action:'allow',overrideBrowserWindowOptions:{...anchor,title:'Pico HUD',show:false,
     backgroundColor:'#00000000',transparent:true,hasShadow:false,frame:false,fullscreenable:false,
     focusable:false,skipTaskbar:true,resizable:false,maximizable:false,minimizable:false,
@@ -160,7 +187,7 @@ function linkIsland(w,{url}){
   requested=false;
   if(url!==islandURL||!studio?.config?.overlay||closing||mini&&!mini.isDestroyed()){w.destroy();return;}
   mini=w;restrict(w);
-  w.on('closed',()=>{if(w===mini){mini=null;drag=null;expanded=false;flight.destroy();}});
+  w.on('closed',()=>{if(w===mini){mini=null;miniFrame=null;drag=null;expanded=false;flight.destroy();}});
   w.once('ready-to-show',()=>{
     if(mini!==w||w.isDestroyed()||closing)return;
     styleIsland();w.showInactive();
@@ -271,15 +298,7 @@ function windowAction(from,op,payload) {
       return showMain(undefined,true);
     }
     if(op==='expand')return setWide(!!payload);
-    if(op==='drag') {
-      if(payload==='start')drag={p:screen.getCursorScreenPoint(),anchor:{...anchor},r:mini.getBounds()};
-      else if(drag&&payload==='move'){
-        const p=screen.getCursorScreenPoint(),dx=p.x-drag.p.x,dy=p.y-drag.p.y;
-        anchor={...drag.anchor,x:drag.anchor.x+dx,y:drag.anchor.y+dy};
-        mini.setPosition(drag.r.x+dx,drag.r.y+dy,false);
-      }else if(payload==='cancel')drag=null;
-      else if(payload==='end'){drag=null;setWide(false);saveGeometry();}
-    }
+    if(op==='drag')return dragIsland(payload);
     if(op==='hide')toggleMini(false);
     return;
   }

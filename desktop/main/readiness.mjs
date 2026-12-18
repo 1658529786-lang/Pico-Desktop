@@ -129,6 +129,26 @@ export function reviewRows(needs,devices,env,config,at,taskId,locks=[]){
 
 export const deviceId=(p,serial)=>p+'-'+hash(p+':'+serial.toLowerCase()).slice(0,24);
 export const deviceGate=serial=>'\\\\.\\pipe\\app-regression-android-'+hash(serial).slice(0,20);
+// Only a verified alias for the originally assigned device may be retried.
+// Do not swap in an arbitrary same-model phone after a disconnect.
+export function verifyAssignedPhone(items,packet){
+  const platform=({'app-android':'android','app-ios':'ios'})[packet?.scope?.scenario];
+  const prefix='device:'+platform+':';
+  const ids=packet?.requiredResources?.filter(k=>k.startsWith(prefix))||[];
+  const wait={verified:false,method:'DEVICE_CHECK'};
+  if(!platform||ids.length!==1)return wait;
+  const ref=ids[0].slice(prefix.length).toLowerCase();
+  const matches=items.filter(d=>d.platform===platform&&!d.simulated&&
+    [d.id,d.id?.split('-').at(-1),d.serial?.toLowerCase(),d.serial&&hash(d.serial).slice(0,20)].filter(Boolean).includes(ref));
+  if(matches.length!==1)return wait;
+  const [d]=matches;
+  if(d.busy||d.gated||d.repairing||d.externalBusy)return wait;
+  if(d.trustNeeded||d.state==='unauthorized')return {manual:true,method:'TRUST_PHONE'};
+  if(!d.online||d.hint||d.needsImage)return wait;
+  const verified=platform==='android'?d.target===true&&d.sdk>=26:
+    d.wda===true&&d.developer!==false&&d.image!==false&&(!d.tunnel||d.tunnel==='ready');
+  return {verified,method:platform==='android'?'ADB_PACKAGE':'IOS_DEVICE'};
+}
 export async function readLocks(root){
   const folder=join(root,'outputs','dispatch-resources');
   const dir=await realpath(folder).catch(()=>null);

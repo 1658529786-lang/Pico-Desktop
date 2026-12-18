@@ -4,8 +4,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {NeedsInput} from './codex-run.mjs';
 
 export const desktopBrowserRule='运营 Web 只用 Codex 桌面端已授权的普通浏览器扩展。先在桌面会话核对可用的 Chrome 或 Edge 页面通道，确认有可用的已授权浏览器后才领取派单。优先复用同一浏览器窗口的原标签和站内页签。没有可用原页时，在该窗口按本需求名称建立标签组，使用后台空闲标签。不打开无痕、访客、临时配置、独立浏览器、内置浏览器或另一窗口。不用系统输入，不复制登录态。禁止用命令、脚本或整单验证入口另起浏览器。页面通道不可用时保留本轮待接单，说明连接状态，不据此判定网站登录失效或测试失败。专用窗口相关的历史回执只作记录。';
+const offline=()=>new NeedsInput('执行会话未连接到普通浏览器，保留原派单，先继续独立项。','desktopOffline');
 const waiting=()=>new NeedsInput('桌面浏览器派单已保留。请在 Codex 桌面端打开本轮执行会话，核对普通 Chrome 或 Edge 的扩展连接。Pico 会自动收取本轮回执，无需重新提测。','desktop');
-export const browserCheck='有本轮 pico_desktop_tab 工具时，优先调用它（action=connect，goal 为空字符串）接回 Codex 桌面端，返回 connected 即具备接单条件。使用该通道时领单后继续按实际步骤调用同一工具，只根据返回的当前页面观察验收。没有此工具或连接失败时，用 Codex 提供的 cua_repl 只读查看浏览器列表，按 type 为 extension 且 family 为 Chrome 或 Edge 识别，浏览器 ID 可以是数字。若本会话没有扩展、提示访问宿主不可用或缺少 cua_repl，稍后重查一次扩展。两种方式均不可用时才返回 PICO_DESKTOP_REQUIRED，不要领单、操作页面或修改派单。不要把工具未连接解释为需要用户重新登录。';
+export const desktopChannels='以当前 cua_repl 工具说明及实际列举结果为准。仅选择明确已接入的普通 Chrome 或 Edge。兼容 type 为 extension 且 family 为 chrome 或 edge 的记录，也识别工具明确标注的 chrome 或 edge 浏览器入口，ID 可以是数字或字符串。不要凭浏览器进程、同名标题推定连接，排除内置、匿名和未授权配置。';
+export const browserCheck='有本轮 pico_desktop_tab 工具时，优先调用它（action=connect，goal 为空字符串）接回 Codex 桌面端，返回 connected 即具备接单条件。使用该通道时领单后继续按实际步骤调用同一工具，只根据返回的当前页面观察验收。没有此工具或连接失败时，用 Codex 提供的 cua_repl 只读查看浏览器列表，'+desktopChannels+'若本会话没有扩展、提示访问宿主不可用或缺少 cua_repl，稍后重查一次扩展。两种方式均不可用时才返回 PICO_DESKTOP_REQUIRED，不要领单、操作页面或修改派单。不要把工具未连接解释为需要用户重新登录。';
 // A different app-server reconstructs an unfinished Desktop turn as
 // "interrupted" with no finish time. Only a recent activity timestamp extends
 // the observation window. A claim/receipt remains the source of ownership.
@@ -60,7 +62,7 @@ export async function desktopDispatch({call,threadId,input,inspect,progress,chec
     throw waiting();
   };
   const lastTurn=()=>desktopTurn(call,threadId);
-  let phase=await state(),submission,claimed=false,empty=0,checking=false,missing=0;
+  let phase=await state(),submission,priorTurn,claimed=false,empty=0,checking=false,missing=0;
   const checkBrowser=()=>{
     if(checking)return;
     checking=true;
@@ -70,8 +72,9 @@ export async function desktopDispatch({call,threadId,input,inspect,progress,chec
     checkpoint?.();signal.throwIfAborted();
     if(phase==='queued'){
       submission=await pending();
+      const last=await lastTurn();
+      if(last?.status==='completed')priorTurn=last.id;
       if(!submission){
-        const last=await lastTurn();
         if(last?.status==='uncertain')throw waiting();
         if(last?.status!=='inProgress'&&(await state())==='queued'){
           const result=await call('thread/queue/add',{threadId,input,clientUserMessageId:threadId});
@@ -125,12 +128,21 @@ export async function desktopDispatch({call,threadId,input,inspect,progress,chec
               const after=await state();
               if(after==='completed')return text;
               if(after==='running')throw new NeedsInput('执行会话已结束，正在等候本轮回执。Pico 会保留领取记录，不会重复操作。','receipt');
-              if(/^PICO_DESKTOP_REQUIRED$/m.test(text?.trim()||''))throw new NeedsInput('执行会话未连接到普通浏览器，保留原派单，先继续独立项。','desktopOffline');
+              if(text?.trim()==='PICO_DESKTOP_REQUIRED')throw offline();
               throw waiting();
             }
             if(++missing>=3)throw waiting();
           }
-        }else if(turn||++missing>=3)throw waiting();
+        }else if(turn||++missing>=3){
+          // A desktop pickup does not pass through startWorker. Accept the
+          // marker only from this submission, never from an earlier turn.
+          const items=turn?.items||[],u=items.findLastIndex(i=>i.type==='userMessage');
+          const content=items[u]?.content,answer=items.slice(u+1).findLast(i=>i.type==='agentMessage');
+          if(turn?.status==='completed'&&turn.id&&turn.id!==priorTurn&&items[u]?.clientId===threadId&&
+             Array.isArray(content)&&content.length===input.length&&content.every((v,i)=>v.type==='text'&&v.text===input[i].text)&&
+             answer?.phase!=='commentary'&&answer?.text?.trim()==='PICO_DESKTOP_REQUIRED')throw offline();
+          throw waiting();
+        }
       }
       if(phase==='running'&&++empty%10===0){
         const turn=await lastTurn();

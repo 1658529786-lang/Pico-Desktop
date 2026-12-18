@@ -5,7 +5,8 @@ import {lstat,readFile,realpath} from 'node:fs/promises';
 import {atomic} from './config.mjs';
 import {localFolder} from './materials.mjs';
 import {deploymentApi} from './gitlab.mjs';
-import {miniBranch,miniRepo} from './mini-source.mjs';
+import {miniRepo} from './mini-source.mjs';
+import {sourceRef} from '../shared/source-refs.mjs';
 import {webCode,webLabel} from '../shared/web-accounts.mjs';
 
 const names={deployed:'已确认部署',merged:'已合并待部署',unmerged:'确认未合并',unknown:'无法核实'};
@@ -25,19 +26,6 @@ const ruleBook=[
 ];
 const channelOf=s=>({web:'web',mini:'miniapp',miniapp:'miniapp',android:'app',ios:'app',phone:'app',app:'app',h5:'h5',
   'operations-web':'web','wechat-miniapp':'miniapp','patient-h5':'h5','app-android':'app','app-ios':'app'})[s];
-function branchFor(scope,channel,service){
-  const region=webCode(scope.subject),env=scope.environment;
-  if(!region||!['qa','stage'].includes(env))return '';
-  if(channel==='miniapp')return miniBranch(scope);
-  // These products do not use the medical management site's branch names.
-  if(channel==='h5')return env==='qa'?'reg/qa':'';
-  if(service==='consumer-admin')return region==='hn'&&env==='qa'?'hn/qa':'';
-  const stem=env==='qa'?'develop':'release';
-  if(region==='yc')return stem;
-  if(!channel)return region+'_'+stem;
-  if(!['web','h5','app'].includes(channel))return '';
-  return region+(region==='nj'&&channel==='web'?'-':'/')+stem;
-}
 const textOf=c=>typeof c==='string'?c:[c?.expected,c?.text,c?.title].filter(Boolean).join(' ');
 export function deploymentTargets(plan,{needs=[],source=''}={}){
   const {scope={}}=plan,region=webCode(scope.subject);
@@ -62,7 +50,8 @@ export function deploymentTargets(plan,{needs=[],source=''}={}){
       const component=channel?'frontend':'backend';
       const row={side:channel?'前端':'后端',name:name+(platform?' · '+(platform==='ios'?'iOS':'Android'):''),
         subject:webLabel(scope.subject),environment:scope.environment,region,service,repository,component,channel,platform,
-        branch:branchFor(scope,channel,service),criterionIds:[...new Set(relevant.map(c=>c.criterionId).filter(Boolean))],
+        branch:scope.environment==='product'?'':sourceRef(repository,scope,channel),
+        criterionIds:[...new Set(relevant.map(c=>c.criterionId).filter(Boolean))],
         revision:commits.size===1?[...commits][0]:undefined,ambiguous:commits.size>1};
       out.push(row);
     }
@@ -89,6 +78,7 @@ function decision(row,status,reason){
 }
 export async function checkDeployment(target,{api,proof,mini,now=Date.now()}){
   const row={...target,checkedAt:now},unknown=reason=>decision(row,'unknown',reason);
+  if(row.environment==='product')row.branch=sourceRef(row.repository,row,row.channel);
   if(!row.region||!row.branch)return unknown('缺少已核实的环境分支');
   const {region,environment,service,channel,platform,repository,revision}=row;
   const suffix=[service,channel,platform].filter(Boolean).join('/');
@@ -102,6 +92,9 @@ export async function checkDeployment(target,{api,proof,mini,now=Date.now()}){
     return unknown('发布证据冲突，先只读核对构建');
   const actual=trusted?.revision?trusted:release;
   if(sha(actual?.revision)){row.live=actual.revision;row.deployedAt=actual.deployedAt;}
+  if(environment==='product'){
+    if(!row.live||trusted?.invalid)return unknown('线上只读核对，缺少匹配主体与服务的发布版本');
+  }
   if(channel==='miniapp'&&mini?.profile===region+'.'+environment&&sha(mini.commit)){
     row.build=mini.commit;
     if(row.live&&row.live!==row.build)return unknown('实际 IDE 构建与发布记录不一致');

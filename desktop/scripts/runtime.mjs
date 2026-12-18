@@ -51,9 +51,24 @@ component('maven',locked('apache-maven-3.8.5-bin.zip','d53e045bc5c02aad179fae2fb
 console.log('Python、Minium、表格、iOS Web Inspector');
 component('python',locked('python.3.13.5.nupkg','fc496ae8aa3f7318704e24c4885c0cc0e3e6060c6e8af28aaa266226c01d96a1',join(local,'Codex/miniapp-tools/downloads/python.3.13.5.nupkg')),'tools');
 const py=join(rt,'python','python.exe');
-const modules=join(cache,'pymods');
-if(!existsSync(join(modules,'minium')))run(py,['-m','pip','install','--no-compile','--require-hashes','--target',modules,'-r',join(desktop,'runtime/requirements.lock')],{stdio:'inherit'});
-bulk(modules,join(rt,'python','Lib','site-packages'),['bin']);
+const requirements=join(desktop,'runtime/requirements.lock');
+const modules=join(cache,'pymods-'+hash(requirements).slice(0,16));
+const site=join(rt,'python','Lib','site-packages');
+if(!existsSync(join(modules,'.complete'))){
+  run(py,['-m','pip','install','--no-compile','--require-hashes','--target',modules,'-r',requirements],{stdio:'inherit'});
+  writeFileSync(join(modules,'.complete'),hash(requirements));
+}
+// Never mix metadata from two versions, even on incremental builds.
+const metadata=dir=>(existsSync(dir)?readdirSync(dir):[]).filter(s=>s.endsWith('.dist-info'));
+const current=metadata(modules);
+for(const old of metadata(site)){
+  if(!current.includes(old)&&current.some(s=>s.split('-')[0]===old.split('-')[0])){
+    const backup=join(cache,'superseded-python',String(Date.now()));
+    mkdirSync(backup,{recursive:true});renameSync(join(site,old),join(backup,old));
+  }
+}
+bulk(modules,site,['bin']);
+run(py,['-IB','-m','pip','check'],{stdio:'inherit'});
 console.log('Appium、驱动、MCP 和 Playwright');
 const npm=join(node,'node_modules/npm/bin/npm-cli.js');
 const drivers=join(cache,'drivers');

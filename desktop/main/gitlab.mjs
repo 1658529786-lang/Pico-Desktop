@@ -21,6 +21,15 @@ export function checkPath(full) {
   return full;
 }
 export const remoteUrl = name => origin+'/'+checkPath(name)+'.git';
+// Compare identities only. A local SSH remote never receives the GitLab PAT.
+// Fetches always use the canonical HTTPS URL, never a string from .git/config.
+export function sameProject(remote,full){
+  const canonical=remoteUrl(full).slice(0,-4),host=new URL(origin).hostname;
+  if(typeof remote!=='string'||remote!==remote.trim())return false;
+  const name=remote.replace(/\.git$/,'');
+  return name===canonical||name==='git@'+host+':'+full||
+    name==='ssh://git@'+host+'/'+full||name==='ssh://git@'+host+':22/'+full;
+}
 export function reposRoot(config) {
   return (config.enabled.includes('source') && config.values.QA_EXTERNAL_DIR) || join(config.workspace,'work','external');
 }
@@ -90,6 +99,7 @@ export function deploymentApi({token,signal,fetcher=fetch,timeout=6500}){
       const response=await fetcher(url,{method:'GET',headers:{'PRIVATE-TOKEN':token,Accept:'application/json'},
         redirect:'error',signal:signal?AbortSignal.any([timer,signal]):timer});
       if([401,403].includes(response.status))throw Error('GITLAB_PERMISSION');
+      if(response.status===404&&path.startsWith('repository/branches/'))throw Error('GITLAB_REF_MISSING');
       if(!response.ok)throw Error('GITLAB_UNAVAILABLE');
       return response.json();
     })());
@@ -174,7 +184,7 @@ export async function inspectRepo(root, full, git, selected) {
   const run=(...args)=>gitRun(git,args,{cwd:dir});
   try {
     const [url,commit,branch,dirty]=await Promise.all([run('remote','get-url','origin'),run('rev-parse','HEAD'),run('branch','--show-current'),run('status','--porcelain','--untracked-files=no')]);
-    const verified=[remoteUrl(full),remoteUrl(full).slice(0,-4)].includes(url);
+    const verified=sameProject(url,full);
     const ref=validBranch(selected)?selected:branch;
     const remoteCommit=validBranch(ref)?await run('rev-parse','--verify','refs/remotes/origin/'+ref+'^{commit}').catch(()=>''):'';
     return {...base,exists:true,verified,branch,commit,ref,remoteCommit,dirty:!!dirty};
@@ -228,7 +238,7 @@ export async function syncRepo({config,git,full,branch='',onProgress,run=gitRun}
   if(exists) {
     if(!exists.isDirectory() || !existsSync(join(dir,'.git')) || !inside(parent,await realpath(dir))) throw new Error('目标目录已被占用，请检查原有文件。');
     const current=await local('remote','get-url','origin');
-    if(![url,url.slice(0,-4)].includes(current)) throw new Error('本地 origin 与指定组不一致，未传递令牌。');
+    if(!sameProject(current,full)) throw new Error('本地 origin 与指定组不一致，未传递令牌。');
     const actual=await local('rev-parse','--show-toplevel');
     if(relative(await realpath(dir),await realpath(actual))!=='') throw new Error('目录与仓库根目录不一致。');
     onProgress?.({step:'更新远程引用'});
@@ -239,16 +249,7 @@ export async function syncRepo({config,git,full,branch='',onProgress,run=gitRun}
     if(!validBranch(ref))throw Error('请选择要同步的远端分支。');
     const remoteCommit=await local('rev-parse','--verify','refs/remotes/origin/'+ref+'^{commit}').catch(()=>'');
     await verifyHead({row:{verified:true,full,dir,ref,remoteCommit},token,git,run});
-    if(ref && ref===currentBranch && validBranch(ref)) {
-      const dirty=await local('status','--porcelain');
-      if(dirty) note='已更新远端引用。工作区有改动，保留本地文件。';
-      else {
-        const upstream=remoteCommit;
-        await local('merge-base','--is-ancestor','HEAD',upstream)
-          .then(()=>local('merge','--ff-only',upstream)).then(()=>{note='已同步当前分支。';})
-          .catch(()=>{note='远端引用已更新。当前分支无法快进，未覆盖本地提交。';});
-      }
-    } else note='已更新远端引用，保留本地检出分支。';
+    note='已核对远端 '+ref+' @ '+remoteCommit.slice(0,8)+'，保留本地分支和工作区。';
   } else {
     const stage=dir+'.qa-clone-'+randomUUID().slice(0,8);
     onProgress?.({step:'连接 GitLab'});

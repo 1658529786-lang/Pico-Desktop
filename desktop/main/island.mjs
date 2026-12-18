@@ -1,5 +1,20 @@
 import {hudOptions} from '../shared/hud-options.mjs';
 import {actionItems} from '../shared/attention.mjs';
+
+// Use the layout's original DIP sizes throughout the gesture. On fractional
+// displays, feeding rounded native bounds back into a move grows the window.
+export function draggedIsland({origin,frame,anchor},cursor,area){
+  const dx=cursor.x-origin.x,dy=cursor.y-origin.y;
+  const translate=r=>{
+    const x=r.x+dx,y=r.y+dy;
+    if(!area)return {...r,x,y};
+    return {...r,
+      x:Math.max(area.x,Math.min(x,area.x+area.width-r.width)),
+      y:Math.max(area.y,Math.min(y,area.y+area.height-r.height))};
+  };
+  return {frame:translate(frame),anchor:translate(anchor)};
+}
+
 const active=row=>['running','starting','queued','waiting'].includes(row?.state??row?.status);
 // The island never receives workspace paths, settings values, command output,
 // transcripts or browser details, including while the main window is hidden.

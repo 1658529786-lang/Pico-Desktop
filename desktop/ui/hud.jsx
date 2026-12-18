@@ -29,7 +29,7 @@ function Capsule({state:s,wide=false}){
 }
 export function Mini(){
   const {state:s}=useApp(),[wide,setWide]=useState(false),[bottom,setBottom]=useState(false);
-  const timer=useRef(),drag=useRef();
+  const timer=useRef(),drag=useRef(),holdHover=useRef(false);
   const {config:c,quota:q}=s,h=c.hud,projects=s.projects||[];
   const show=(page,options={})=>win('show',{page,...options});
   const settings=()=>show('agents',{tab:'display'});
@@ -37,25 +37,40 @@ export function Mini(){
     const off=window.qa.on('wide',v=>{setWide(v.wide);setBottom(v.bottom);});
     return ()=>{off();clearTimeout(timer.current);};
   },[]);
-  const expand=next=>{clearTimeout(timer.current);if(!drag.current)win('expand',next);};
-  const enter=()=>{clearTimeout(timer.current);if(h.expand==='hover'&&!drag.current&&!wide)timer.current=setTimeout(()=>expand(true),230);};
-  const leave=()=>{clearTimeout(timer.current);if(!drag.current&&h.expand==='hover')timer.current=setTimeout(()=>expand(false),340);};
-  const end=(moved=true)=>{
-    if(!drag.current)return;
+  const enter=e=>{
+    clearTimeout(timer.current);
+    if(h.expand==='hover'&&!drag.current&&!holdHover.current&&!wide&&!(e.buttons&1))
+      timer.current=setTimeout(()=>win('expand',true),230);
+  };
+  const leave=()=>{
+    clearTimeout(timer.current);
+    if(drag.current)return;
+    holdHover.current=false;
+    if(h.expand==='hover'&&wide)timer.current=setTimeout(()=>win('expand',false),340);
+  };
+  const moved=(d,e)=>Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)>4;
+  const end=e=>{
+    const d=drag.current;
+    if(!d||d.id!==e.pointerId)return;
+    const released=e.type==='pointerup',didMove=d.moved||released&&moved(d,e);
+    clearTimeout(timer.current);
     drag.current=null;
-    win('drag',moved?'end':'cancel');
-    if(!moved)win('activate');
+    // Capture release can generate a fresh enter while the pointer is still
+    // on the island. Only a new hover after leaving should open it.
+    holdHover.current=didMove;
+    win('drag',released&&didMove?'end':'cancel');
+    if(released&&!didMove)win('activate');
   };
   return <div className={cn('island',wide&&'opened',bottom&&'bottom')} onMouseEnter={enter} onMouseLeave={leave}>
     <button className="island-trigger" aria-expanded={wide} aria-label="Pico HUD" onClick={e=>{if(e.detail===0)win('activate');}} onPointerDown={e=>{
-       if(e.button!==0)return;
+       if(e.button!==0||drag.current)return;
        clearTimeout(timer.current);e.currentTarget.setPointerCapture(e.pointerId);
-       drag.current={x:e.screenX,y:e.screenY,moved:false};win('drag','start');
+       drag.current={id:e.pointerId,x:e.screenX,y:e.screenY,moved:false};win('drag','start');
     }} onPointerMove={e=>{
-       const d=drag.current;if(!d)return;
-       if(Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)>4)d.moved=true;
+       const d=drag.current;if(!d||d.id!==e.pointerId)return;
+       if(moved(d,e))d.moved=true;
        if(d.moved)win('drag','move');
-    }} onPointerUp={()=>end(drag.current?.moved)} onPointerCancel={()=>end()} onLostPointerCapture={()=>end()}
+    }} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
        onContextMenu={e=>{e.preventDefault();settings();}}><Capsule state={s} wide={wide}/></button>
     {wide&&<div className="island-main">
       {h.showTask&&<section className={cn('island-projects',projects.length>1&&'multiple')} aria-label="测试项目进度">

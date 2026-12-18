@@ -1,7 +1,7 @@
 import {scrub} from './config.mjs';
 import {terminalCommand} from './codex.mjs';
 
-export const directExecution='在本机通过项目工具或下方入口直接完成授权范围内的操作，核对返回值后汇报。不要让用户复制命令、转发派单或手填工具参数。若确实需要本人登录、信任、授权或补充业务信息，只说明所需操作并继续其余独立工作。';
+export const directExecution='在本机通过项目工具或下方入口直接完成授权范围内的操作，核对返回值后汇报。不要让用户复制命令、转发派单或手填工具参数。本轮已核实的微信小程序工程信任和原生权限由 Codex 自动处理。若确实需要本人扫码、身份核验、设备配对或补充业务信息，只说明所需操作并继续其余独立工作。';
 
 function request(text,config){
   if(typeof text!=='string'||text.length>1800||text.includes('\0'))throw Error('请用 1800 字以内描述目标。');

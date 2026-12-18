@@ -17,7 +17,7 @@ import {prepareMini} from './mini-setup.mjs';
 import {Jobs,services} from './jobs.mjs';
 import {AgentHud} from './agents.mjs';
 import {Hardware,validateWda} from './hardware.mjs';
-import {readiness,readLocks,reviewNeeds,reviewRows} from './readiness.mjs';
+import {readiness,readLocks,reviewNeeds,reviewRows,verifyAssignedPhone} from './readiness.mjs';
 import {Updates} from './updates.mjs';
 import {updateConflict,updateWork,prepareForUpdate} from './update-preparation.mjs';
 import {installUponExit} from './install-update.mjs';
@@ -754,6 +754,13 @@ export class Studio {
         deviceNeeds:async plan=>{
           const row=this.data.tasks.find(t=>t.id===plan.taskId);
           return reviewNeeds(plan,row?.autoNeeds||row?.needs);
+        },
+        recheckPhone:async({packet,check})=>{
+          check();if(this.config!==c)return;
+          await this.readDevices(true);
+          check();if(this.config!==c||!this.hardware)return;
+          this.notify();
+          return verifyAssignedPhone([...this.hardware.raw.values()],packet);
         },
         inspect:async taskId=>{
           this.sniffed.add(taskId);

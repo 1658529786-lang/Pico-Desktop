@@ -39,9 +39,20 @@ function groupBy(items, key) {
   return map;
 }
 export function summarizeDispatches(rows) {
-  const current=Array.from(groupBy(rows,'id').values()).map(attempts=>attempts.sort((a,b)=>b.attempt-a.attempt)[0]).sort(prioritize);
+  // Filter only after selecting the latest attempt. Otherwise canceling
+  // a retry would bring the old result back into the current totals.
+  const newest=Array.from(groupBy(rows,'id').values()).map(attempts=>attempts.sort((a,b)=>b.attempt-a.attempt)[0]);
+  const current=newest.filter(r=>!r.canceled).sort(prioritize);
   const done=current.filter(r=>r.state==='completed'&&r.hasReceipt&&['passed','failed'].includes(r.status)).length;
-  return {done,total:current.length,items:current,receipts:current.filter(r=>r.hasReceipt).length};
+  return {done,total:current.length,items:current,receipts:current.filter(r=>r.hasReceipt).length,
+    canceled:rows.filter(r=>r.canceled).length,ended:current.filter(r=>r.state==='completed').length,
+    withEvidence:current.filter(r=>r.hasReceipt&&r.withEvidence).length,
+    errors:current.filter(r=>r.hasReceipt&&r.status==='error').length,
+    skipped:current.filter(r=>r.hasReceipt&&r.skipped).length,
+    blocked:current.filter(r=>!r.stopped&&r.hasReceipt&&r.status==='blocked').length,
+    passed:current.filter(r=>r.hasReceipt&&r.status==='passed').length,
+    failed:current.filter(r=>r.hasReceipt&&r.status==='failed').length,
+    stopped:current.filter(r=>r.stopped).length};
 }
 // The public projection deliberately omits raw PRD text, claim tokens, session credentials,
 // API payloads and full device addresses. It never calls a write-producing report command.
@@ -62,6 +73,8 @@ export function taskView({id,requirement,report,reportAt,hasDispatches,dispatche
     done=q.done;total=q.total;unit='派单有结论';progressKind='dispatch';
     status=active?.status||problem?.status||(q.items.some(d=>d.status==='failed')?'failed':done===total?'review':'partial');
     step=running.length>1?'执行中 · '+running.length+' 张派单':(active||problem||q.items[0])?.step;
+  } else if(q.canceled&&!latest.length){
+    status='stopped';step='派单已取消，保留历史记录';unit='派单有结论';progressKind='dispatch';
   } else if(latest.length||planned.size) {
     unit='用例有结论';progressKind='case';
     const expected=planned.size?planned:new Set(latest.map(x=>x.caseId));
@@ -73,7 +86,7 @@ export function taskView({id,requirement,report,reportAt,hasDispatches,dispatche
     total=registered.length;unit='验收项';progressKind='criteria';step='等待设计用例或派单';
   } else if(report) status='review';
   else if(!requirement&&!service) status='untracked';
-  if(!active&&!['running','stale','error'].includes(status) && verdict) {
+  if(!active&&!['running','stale','error','stopped'].includes(status) && verdict) {
     if(verdict==='FAIL')status='failed';
     if(verdict==='PASS' && (!q.total||q.done===q.total)&&!problem && status!=='failed')status='passed';
     if(verdict==='BLOCKED' && status!=='failed' && (runs.length||q.total))status='blocked';
@@ -96,7 +109,8 @@ export function taskView({id,requirement,report,reportAt,hasDispatches,dispatche
     ...(reportOutdated&&{reportOutdated}),
     at:Math.max(at||0,service?.at||0,...q.items.map(d=>d.at),runs[0]?.at||0), created:time(requirement?.createdAt),
     status,step:step||'等待下一步',done,total,unit,progressKind,receipts:q.receipts,
-    blocked:q.items.filter(d=>d.status==='blocked').length,hasReport:!!report,verdict,issue,
+    blocked:q.blocked,errors:q.errors,skipped:q.skipped,withEvidence:q.withEvidence,canceled:q.canceled,stoppedCount:q.stopped,
+    ended:q.ended,passed:q.passed,failed:q.failed,hasReport:!!report,verdict,issue,
     criterionCount:registered.length,gapCount:list(requirement?.intakeGaps).length,runCount:runs.length,dispatchCount:q.total,
     subject:text(requirement?.scope?.subject)||text(latest[0]?.subject),environment:text(requirement?.scope?.environment)||text(latest[0]?.environment),
     kind:id.startsWith('chat-prd-')?'聊天提测':service?'提测服务':requirement?'需求验收':runs.length?'用例执行':'本地记录',
@@ -172,17 +186,26 @@ export class ProjectReader {
     const receipt=finished?(await this.file(join(base,'result-envelope.json')))?.value:null;
     const validDigest=!!packet&&state.packetDigest===hash(JSON.stringify(packet));
     const packetBound=validDigest&&packet.taskId===state.taskId&&packet.dispatchId===id&&packet.attempt===attempt;
-    const sealed=!state.taskId.startsWith('chat-prd-')||!!(receipt&&validDigest&&
+    // Old display-only packets can omit all three keys. Never promote a
+    // partial/conflicting identity. Only fully bound packets can resume.
+    const legacyPacket=validDigest&&!['schemaVersion','taskId','dispatchId','attempt'].some(k=>Object.hasOwn(packet,k));
+    const sealed=!state.taskId.startsWith('chat-prd-')||!!(receipt&&(packetBound||legacyPacket)&&
       result?.summary===receipt.summary&&result?.receiptDigest===hash(JSON.stringify([state.packetDigest,state.chatId,state.startedAt,receipt])));
     const hasReceipt=!!(sealed&&finished&&!result?.canceled&&!result?.stopped &&receipt?.taskId===state.taskId&&receipt.dispatchId===id&&receipt.attempt===attempt && receipt.status===result?.status);
-    let status=({running:'running',queued:'queued',waiting_resource:'waiting'})[state.state] || (result?.canceled||result?.stopped?'blocked':hasReceipt?statusOf(result?.status):'review');
+    const stop=finished&&result?.canceled===true&&!state.chatId&&packetBound&&!receipt?
+      (await this.file(join(base,'stop-receipt.json')))?.value:null;
+    const canceled=!!(stop?.canceled===true&&stop.taskId===state.taskId&&stop.dispatchId===id&&stop.attempt===attempt&&
+      stop.status==='BLOCKED'&&result.status===stop.status&&result.summary===stop.summary);
+    const skipped=hasReceipt&&['SKIPPED','SKIP'].includes(result?.status);
+    let status=({running:'running',queued:'queued',waiting_resource:'waiting'})[state.state] || (canceled||result?.stopped?'stopped':skipped?'idle':hasReceipt?statusOf(result?.status):'review');
     const at=time(state.updatedAt)||time(state.startedAt)||time(state.createdAt);
     if(status==='running' && at && Date.now()-at>2*3600e3)status='stale';
     const labels={queued:'待领取',running:'执行聊天已领取',waiting:'等待设备或会话',stale:'两小时未上报进度',review:'待核验回执'};
     const desc=finished?result?.summary:state.progress?.step||state.activeRun?.caseId;
     return {id,attempt,state:state.state,status,at,step:scrub(text(desc)||labels[status]||'等待更新',this.config),
       note:scrub(text(state.progress?.note),this.config),channel:text(packet?.scope?.channel),role:text(packet?.worker?.role),
-      started:time(state.startedAt),pid:state.activeRun?.pid,hasReceipt,stopped:result?.stopped===true,
+      withEvidence:!!(hasReceipt&&list(receipt?.checks).some(c=>c.operation&&c.actual&&list(c.evidenceRefs).length)),
+      started:time(state.startedAt),pid:state.activeRun?.pid,hasReceipt,canceled,skipped,stopped:result?.stopped===true,
       chatId:/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(state.chatId)&&packetBound?state.chatId:'',
       ...(packetBound&&!state.chatId&&status==='queued'&&['operations-web','patient-h5'].includes(packet.scope?.scenario)&&
         {queuedWeb:true,leadChatId:state.leadChatId}),

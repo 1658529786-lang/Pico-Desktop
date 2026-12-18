@@ -39,7 +39,11 @@ export function DeviceDot({device,plain=false}){
 export function DeviceCheck({task,compact=false}){
   const {go}=useApp();
   const check=task?.deviceCheck;
-  if(!check?.checks.length&&!task?.deviceAnalysis)return null;
+  if(!check&&!task?.deviceAnalysis)return null;
+  if(!check?.checks?.length)return <div className={cn('preflight',compact&&'condensed')}>
+    <div className="row"><ShieldCheck size={16}/><b>运行条件检查</b><span className="sub">未核验</span></div>
+    {task?.deviceAnalysis&&<p className="sub selectable">设备复核 · {task.deviceAnalysis}</p>}
+    {!compact&&<small>尚无本轮终端检查记录，按当前范围在执行时核实。</small>}</div>;
   return <div className={cn('preflight',compact&&'condensed')}>
     <div className="row"><ShieldCheck size={16} className={check.waiting?'muted':check.ok?'mint':'amber'}/><b>运行条件检查</b><span className="sub">{check.waiting?'正在识别':check.ok?'已检测到所需终端':'有提醒，可继续'}</span><span className="spacer"/>
     <button className="link" onClick={()=>go('system')}>查看设备<ChevronRight size={13}/></button></div>
@@ -140,7 +144,7 @@ export function DeviceHelp({platform}){
         <div className="row wrap"><button className="link accent" onClick={()=>act('site',{id})}>查看指引 <ArrowUpRight size={13}/></button>
         {id==='ios'&&<button className="link" onClick={()=>act('site',{id:'apple'})}>获取 Apple 设备<ArrowUpRight size={13}/></button>}
         <button className="link" onClick={()=>go('settings',{tab:id})}>高级设置<ChevronRight size={13}/></button></div></div></div>)}
-    <Note>连接后可在设备卡片中选择默认手机。系统授权和手机信任需要本人操作，完成后 Pico 会再次识别。</Note>
+    <Note>连接后可在设备卡片中选择默认手机。测试应用内的定位等原生权限由 Codex 处理。首次配对、手机解锁和 USB 调试确认需本人操作，完成后 Pico 会再次识别。</Note>
   </Modal>;
 }
 
