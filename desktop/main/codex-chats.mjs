@@ -6,6 +6,8 @@ import {localFolder} from './materials.mjs';
 import {atomic,scrub} from './config.mjs';
 import {NeedsInput} from './codex-run.mjs';
 import {loginGuidance} from './web-login.mjs';
+import {leadWebDirectory} from './web-directory.mjs';
+import {workerWebDirectory} from './desktop-link.mjs';
 import {browserCheck,desktopBrowserRule,readDesktopDispatch} from './desktop-web.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {closeoutRule,needsKnowledgeReview} from './knowledge-status.mjs';
@@ -16,7 +18,8 @@ const taskId=s=>typeof s==='string'&&/^chat-prd-[a-f0-9]{64}$/.test(s);
 const threadId=s=>typeof s==='string'&&/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);
 const dispatchId=s=>typeof s==='string'&&/^prd-[a-f0-9]{24}$/.test(s);
 const marker=/(?:^|\n)PICO_DISPATCH (prd-[a-f0-9]{24}) ([1-9]\d{0,8})\s*$/;
-const visibleMessage=s=>s.replace(marker,'').replace(/^PICO_INDEPENDENT prd-[a-f0-9]{24} [1-9]\d{0,8}\s*$/gm,'').trim();
+const visibleMessage=s=>s.replace(marker,'').replace(/^PICO_INDEPENDENT prd-[a-f0-9]{24} [1-9]\d{0,8}\s*$/gm,'')
+  .replace(/^PICO_(?:RECOVERY|METHOD) .*$/gm,'').trim();
 const same=(a,b)=>a?.dispatchId===b.dispatchId&&a?.attempt===b.attempt;
 const checkFailure=()=>new NeedsInput('本轮派单的会话、队列或回执尚未核对完成。已停止启动新会话，请在任务详情核对本轮状态。','dispatch');
 const watching=queue=>queue?.action==='wait_running'||!!queue?.running?.length;
@@ -355,7 +358,12 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     try{
       const desktopKey=role==='worker'&&web?key:undefined;
       const browserAccess=!!desktopKey||!!options.deviceSelection?.includes('web')&&!closeout&&plan.picoStarter===1;
-      if(desktopKey)prompt=desktopBrowserRule+'\n'+browserCheck+'\n'+prompt+'\n本轮先查桌面浏览器通道，再接单。只有领取本轮后才可操作页面。';
+      if(desktopKey){
+        const destination=await workerWebDirectory(config.workspace,desktopKey,plan.scope);
+        prompt=[desktopBrowserRule,browserCheck,destination,prompt,'本轮先查桌面浏览器通道，再接单。只有领取本轮后才可操作页面。'].join('\n');
+      }else if(role==='lead'&&!closeout&&plan.picoStarter!==1&&(!options.deviceSelection||options.deviceSelection.includes('web'))){
+        prompt+='\n'+await leadWebDirectory(config.workspace,plan.scope);
+      }
       const text=await codex({...options,...(role==='worker'?{checkpoint:workerCheckpoint}:{}),
         ...(existingOnly&&{approvedQaOrders:false,deviceNote:options.readOnlyDeviceNote||''}),
         progress:bind,prompt,resume,chatRole:role,chatLabel,browserAccess,desktopKey,workerKey:key,parkOnly,expectedWorker,
@@ -393,6 +401,22 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     const turn=await stage('lead',message,null,lead.row.threadId,{existingOnly:true});
     return turn.text;
   }});
+  // A lost reply can follow a successful prepare-chat. Always inspect the
+  // authoritative project queue before asking the same lead to act again.
+  let reconnects=0;
+  const coordinate=async(message,limits)=>{
+    const thread=lead.row?.threadId;
+    try{
+      lead=await stage('lead',message,null,thread,limits);
+      reconnects=0;
+    }catch(error){
+      signal.throwIfAborted();options.checkpoint?.();
+      if(!thread||!repair.guarded()||error?.reason!=='retry'&&!error?.leadActive)throw error;
+      lead={text:'',row:lead.row};
+      progress({role:'lead',step:'重新核对原主会话和派单',note:'正在读取真实队列，已登记的轮次不会重复派发。'});
+      await repair.pause({wait:Math.min(60000,1500*2**Math.min(6,reconnects++))});
+    }
+  };
   const receipt=(result,key,worker)=>{
     const matches=result?.dispatches?.filter(d=>same(d,key))||[],out=matches[0];
     if(worker.row&&result?.taskId===id&&matches.length===1&&out.current&&out.status==='running'&&
@@ -425,12 +449,13 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     const recoveryNote=await repair.remember(result);
     received+=verified.length;
     progress({role:'lead',receivedCount:received,step:'回执已核对，继续主会话',note:'已核对 '+received+' 份回执'});
-    lead=await stage('lead',[
+    await coordinate([
       !lead.row?prompt:'',...verified,recoveryNote,
       options.deviceNote||'',options.miniNote||'',
       '请从原任务核对回执、证据及知识记录，继续协调剩余工作。下一张网页派单沿用同一已授权窗口，在后台操作，不抢焦点或占用系统鼠标、键盘，交接脱敏窗口特征、菜单和待办。对受阻项保留恢复条件，继续可独立验证的部分。',
-      '请直接在原任务登记下一批已获授权的执行单。Pico 将自动读取队列派发，无需用户转发消息或输入派单指令。没有可继续项时给出总结。'
-    ].filter(Boolean).join('\n'),null,lead.row?.threadId);
+      '请直接在原任务登记下一批已获授权的执行单。Pico 将自动读取队列派发，无需用户转发消息或输入派单指令。'+
+      (recoveryNote?'兼容问题还在本次自动排障中。若无独立项，简短说明下一步调查什么，随即由本主会话接续排障。不要给结案总结或要求用户重试。':'没有可继续项时给出总结。')
+    ].filter(Boolean).join('\n'));
     options.onCollected?.();
   };
   const collect=(key,worker)=>collectAll([{key,worker}]);
@@ -518,8 +543,9 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
       if(lead.deferred)throw checkFailure();
       if(lead.row&&queue&&['review','done','empty','wait_resource'].includes(queue.action)){
         const instructions=await repair.diagnose(current);
+        if(instructions?.again){await repair.pause(instructions);continue;}
         if(instructions){
-          lead=await stage('lead',instructions,null,lead.row.threadId,{existingOnly:true});
+          await coordinate(instructions,{existingOnly:true});
           continue;
         }
       }
@@ -579,6 +605,7 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     if(!parkOnly&&used.has(token))throw checkFailure();
     await repair.validate(order);
     const reattached=parkOnly&&await repair.claim(current,order);
+    if(reattached?.again){await repair.pause(reattached);continue;}
     options.checkpoint?.();signal.throwIfAborted();
     used.add(token);
     progress({dispatchCount:used.size,step:'自动分发第 '+used.size+' 张派单',note:'已核对项目、任务和派单轮次'});
@@ -589,7 +616,9 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     }catch(e){
       if(reattached&&e.reason==='desktopOffline'){
         options.removeWatch?.(key);
-        throw new NeedsInput('普通浏览器扩展已重新核对，但原执行会话尚未接通。保留同一派单，未领取或操作页面。','compatWaiting');
+        if(e.workerId!==held.chatId)throw checkFailure();
+        progress({step:'主会话继续排查浏览器',note:'原会话仍未接通。保留原派单并改用其他方案。'});
+        continue;
       }
       if(signal.aborted||e.reason!=='desktopOffline'||!threadId(e.workerId)||held||required!=='web')throw e;
       options.removeWatch?.(key);

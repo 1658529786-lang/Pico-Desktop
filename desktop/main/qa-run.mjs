@@ -486,18 +486,23 @@ export async function runPrd({config,rt,home,bin,workflow,files=[],body={},id,re
     else await begin(plan);
     if(home)options.compatibility={
       phone:recheckPhone,browser:recheckBrowser,
-      mini:async(current,kind,packet,check)=>{
+      mini:async(current,kind,packet,check,strategy)=>{
         if(!prepareMini||!options.deviceSelection?.includes('mini')||options.miniIssue?.code==='DECLINED')return;
+        if(strategy==='OBSERVE'){
+          const {observeMiniSession}=await import('./mini-runtime.mjs');
+          check();return observeMiniSession(options,kind);
+        }
         const commit=options.env.PICO_MINI_COMMIT,profile=options.env.PICO_MINI_PROFILE;
         check();
-        const probe={...options,env:{...options.env},repairing:true};
+        const probe={...options,env:{...options.env},repairing:true,recoveryStrategy:strategy,miniPermissionVerified:false};
         delete probe.miniIssue;
         // Reattach only this PRD's approved simulator. This is never a new
         // installation approval or a substitute for a signed-in identity.
         const note=await prepareMini({plan:current,options:probe,ready,codex,authorizeIde:async()=>false});
         check();
         if(probe.miniIssue?.code==='LOGIN')return {manual:true,method:'LOGIN'};
-        if(probe.miniIssue||!probe.env.PICO_MINI_COMMIT||!probe.env.PICO_MINI_PROFILE||
+        if(probe.miniIssue)return {method:probe.miniIssue.code||'MINI_CHECK'};
+        if(!probe.env.PICO_MINI_COMMIT||!probe.env.PICO_MINI_PROFILE||
            commit&&commit!==probe.env.PICO_MINI_COMMIT||profile&&profile!==probe.env.PICO_MINI_PROFILE)return {method:'MINI_CHECK'};
         if(kind==='MINI_ACCESS'&&!probe.miniPermissionVerified)return {method:'PERMISSION_CHECK'};
         Object.assign(options.env,probe.env);

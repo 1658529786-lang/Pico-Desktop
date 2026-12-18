@@ -24,7 +24,8 @@ export async function prepareMini({plan,options,ready,codex,authorizeIde,refresh
     state.stage=stage;
     progress({miniCheck:{...state,...values},phase:'devices'});
   };
-  let asked=false,allowed=false,mode='',ide,source,profile,port,diagnosis='';
+  const recoveryMode=options.repairing&&({DEFAULTS:'defaults',CLEAN_COPY:'fresh'})[options.recoveryStrategy];
+  let asked=false,allowed=false,mode=recoveryMode||'',ide,source,profile,port,diagnosis='';
   const authorize=async detail=>{
     if(!asked){asked=true;allowed=await authorizeIde?.(detail)===true;}
     tick();return allowed;

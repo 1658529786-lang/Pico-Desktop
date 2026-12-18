@@ -1,7 +1,12 @@
 import {join,relative} from 'node:path';
 import {lstat,readFile,realpath} from 'node:fs/promises';
 import {isDeepStrictEqual} from 'node:util';
-import {hash} from './config.mjs';
+import {hash,scrub} from './config.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {incidentStore} from './compatibility-store.mjs';
+import {recoveryStep} from './recovery-step.mjs';
+import {solutionFor,solutionId} from './recovery-plans.mjs';
+import {syncRecoveryNotes} from './recovery-sync.mjs';
 import {NeedsInput} from './codex-run.mjs';
 import {reconnectDesktop} from './desktop-link.mjs';
 import {repairIssue,claimIssue,classifyFailure,workerIssue,incidentKey,labelFor} from './compatibility.mjs';
@@ -33,7 +38,8 @@ export async function repairPacket(options,taskId,row,lead,queued=false){
        digest([state.packetDigest,state.chatId,state.startedAt,receipt])!==row.receiptDigest)return;
     const [check]=receipt.checks;
     if(check.status!==row.status||check.criterionId!==row.criterionId||check.operation!==row.operation||check.actual!==row.actual||
-       check.runId!==row.runId||!isDeepStrictEqual(receipt.risks,row.risks)||!isDeepStrictEqual(receipt.openQuestions,row.openQuestions))return;
+       check.runId!==row.runId||!isDeepStrictEqual(check.evidenceRefs,row.evidenceRefs)||
+       !isDeepStrictEqual(receipt.risks,row.risks)||!isDeepStrictEqual(receipt.openQuestions,row.openQuestions))return;
     return packet;
   }catch{return;}
 }
@@ -60,32 +66,65 @@ function selected(options,component){
 // a worker claim, produce business evidence or promote a result to PASS.
 export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
   const api=options.compatibility;
-  const retries=new Map(),handled=new Set(),seen=new Map(),pending=new Map();
+  const retries=new Map(),handled=new Set(),pending=new Map(),claimed=new Map(),direct=new Set(),started=new Set();
   const packetFor=api?.packet||repairPacket;
-  const resolve=async(issue,row,packet,plan)=>{
-    const receipt=await (api.coordinate||repairIssue)(options,issue,async({active:check,context})=>{
-      check();
-      const answer=await leadTurn([
-        'Pico · 按需环境排障。你是本任务原主会话，当前只处理一个已复现的兼容故障。',
-        '原任务 '+id+'，派单 '+row.dispatchId+' 第 '+row.attempt+' 轮。'+
-          (issue.phase==='claim'?'尚未领取，先恢复普通扩展连接。':'本轮受阻回执已核对，操作已停止。'),
-        '故障 '+issue.kind+' · '+labelFor(issue.kind)+'。只分析本故障，核对现有记录和前置条件，不另建任务、不发单、不领单、不操作业务。'+
-        '同故障由此会话统一排查。需要设备兼容调试时，仅对本轮已绑定的空闲设备用项目现有工具检查和恢复当前连接。禁止切分支、改业务代码、写数据库、安装、提权、重置、关闭他人窗口或启动其他浏览器。浏览器只能委托本机 Codex 桌面端普通扩展，微信工程交由 Pico 核对当前版本和模拟器。不要操作桌面输入。',
-        context,
-        '结尾单独一行 PICO_RECOVERY VERIFY 表示让 Pico 通过原先已批准的能力实际复验，PICO_RECOVERY HOLD 表示发现冲突或需要暂挂。不能以文字代替实测。'
-      ].join('\n'));
-      check();
-      if(!/^PICO_RECOVERY VERIFY\s*$/m.test(answer)||/^PICO_RECOVERY HOLD\s*$/m.test(answer))return {method:'HOLD'};
-      const current=await call(['chat-prd','--resume',id]);
-      const latest=current?.dispatches?.filter(d=>d.current&&d.dispatchId===row.dispatchId);
-      if(current?.taskId!==id||current.registered!==true||current.dispatchQueue?.running?.length!==0||latest?.length!==1||
-         latest[0].attempt!==row.attempt||latest[0].receiptDigest!==row.receiptDigest||
-         !isDeepStrictEqual(await packetFor(options,id,latest[0],leadId(),issue.phase==='claim'),packet))return {method:'CHANGED'};
-      check();
-      if(issue.component==='browser')return (api.browser||reconnectDesktop)(options,{kind:issue.kind,packet,check});
-      if(issue.component==='wechat-ide')return await api.mini?.(plan,issue.kind,packet,check)||{method:'MINI_CHECK'};
-      return await api.phone?.({issue,packet,check})||{method:'DEVICE_CHECK'};
+  const ticket=r=>id+'/'+r.dispatchId+'/'+r.attempt;
+  const ledger=async use=>{
+    const db=await incidentStore(options.home);
+    try{return use(db);}finally{db.close();}
+  };
+  const watch=async(h,row,packet,claim=false)=>{
+    if(!h.scope||!h.epoch)return;
+    const next=claim?row:{...row,attempt:row.attempt+1};
+    await ledger(db=>db.watch(h,ticket(next),JSON.stringify({...packet,attempt:next.attempt}),claim?'':row.chatId));
+  };
+  const settle=async(row,packet,scope)=>{
+    if(!packet)return;
+    // Only the original packet with a new, independently sealed result may
+    // confirm a fix. The original blocked worker can never recommend itself.
+    let recurrence,queued=false;
+    await ledger(db=>{
+      const matches=db.checks(ticket(row),JSON.stringify(packet));
+      for(const match of matches){
+        if(!row.chatId||hash(row.chatId)===match.prior)continue;
+        if(scope===match.scope){recurrence=match.epoch;continue;}
+        if(!['PASS','FAIL'].includes(row.status)||!row.actual?.trim()||!row.operation?.trim()||!row.evidenceRefs?.length)continue;
+        const candidate=JSON.parse(match.detail).solution;
+        const solution=solutionFor(match.kind,candidate?.via,candidate,options.config);
+        if(!solution||!isDeepStrictEqual(candidate,solution))continue;
+        if(db.confirm(match,solutionId(solution),JSON.stringify(solution)))queued=true;
+      }
     });
+    if(queued){
+      active(options);
+      options.progress?.({step:'原执行步骤已恢复',note:'独立回执和证据已核对，解决方法已保存。'});
+      if(api.sync)await api.sync(options);
+      else void syncRecoveryNotes({home:options.home,config:options.config,signal:options.signal,rt:options.rt});
+      active(options);
+    }
+    return recurrence;
+  };
+  const resolve=async(issue,row,packet,plan)=>{
+    const current=async()=>{
+      const actual=await call(['chat-prd','--resume',id]);
+      const latest=actual?.dispatches?.filter(d=>d.current&&d.dispatchId===row.dispatchId);
+      return actual?.taskId===id&&actual.registered===true&&actual.dispatchQueue?.running?.length===0&&latest?.length===1&&
+        !latest[0].stopped&&!latest[0].canceled&&latest[0].attempt===row.attempt&&latest[0].receiptDigest===row.receiptDigest&&
+        actual.scope?.environment===packet.scope.environment&&actual.scope?.subject===packet.scope.subject&&
+        selected(options,issue.component)&&isDeepStrictEqual(await packetFor(options,id,latest[0],leadId(),issue.phase==='claim'),packet);
+    };
+    const probe=async(strategy,check)=>{
+      if(issue.component==='browser')return (api.browser||reconnectDesktop)(options,{kind:issue.kind,packet,check,strategy});
+      if(issue.component==='wechat-ide')return await api.mini?.(plan,issue.kind,packet,check,strategy)||{method:'MINI_CHECK'};
+      return await api.phone?.({issue,packet,check,strategy})||{method:'DEVICE_CHECK'};
+    };
+    const facts=issue.phase==='claim'?'领取前确认本会话的普通扩展连接失败。':
+      scrub([row.operation,row.actual].filter(Boolean).join(' · '),options.config)
+        .replace(/(?:https?:\/\/|[A-Z]:[\\/]|\\\\)\S+/gi,'[位置]').replace(/[\r\n]/g,' ').slice(0,380);
+    const resuming=options.resuming&&!options.recovery&&!started.has(issue.ticket);
+    started.add(issue.ticket);
+    const receipt=await (api.coordinate||repairIssue)(options,{...issue,continuous:true,resuming,followCurrent:true},
+      round=>recoveryStep({options,issue,row,id,leadTurn,current,probe,facts,terminal},round));
     active(options);
     if(receipt.notify&&manualDetail[receipt.method]){
       const [step,message]=manualDetail[receipt.method];
@@ -95,29 +134,43 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
   };
   const claim=async(plan,row)=>{
     if(!api||!leadId()||!selected(options,'browser'))return false;
+    if(plan.scope?.environment==='product')return false;
     const packet=await packetFor(options,id,row,leadId(),true);
     if(!packet)return false; // pre-protocol projects can only park the original, unclaimed thread
     if(packet.scope?.environment!==plan.scope?.environment||packet.scope?.subject!==plan.scope?.subject)throw waiting();
-    const result=await resolve(claimIssue(id,row),row,packet,plan);
+    const result=await resolve({...claimIssue(id,row),failedEpoch:claimed.get(ticket(row))},row,packet,plan);
+    if(result.again&&result.method==='NO_LINK'&&!direct.has(ticket(row))&&!result.joined){
+      // The original worker also has a direct, regular desktop extension
+      // check. This fallback is not proof and grants no right to claim.
+      direct.add(ticket(row));
+      options.progress({step:'在原执行会话核对扩展',note:'桌面接单连接未响应，改用原会话的普通浏览器扩展复查，未另开浏览器。'});
+      return 'direct';
+    }
+    if(result.again)return result;
     if(!result.verified){
-      if(result.method==='NO_LINK')return false;
+      if(result.method==='CHANGED')return {again:true,wait:300};
       if(options.compatibilityAction)throw Object.assign(new NeedsInput(options.compatibilityAction.message,'compatManual'),{step:options.compatibilityAction.step});
       throw waiting();
     }
+    claimed.set(ticket(row),result.epoch);
+    await watch(result,row,packet,true);
     return true;
   };
   const scan=async plan=>{
     if(!api||!leadId()||plan?.taskId!==id||!plan.registered||plan.scope?.environment==='product')return;
     for(const row of plan.dispatches||[]){
       const failure=classifyFailure(row);
-      if(!failure||!selected(options,failure.component))continue;
-      const token=row.dispatchId+'/'+row.attempt+'/'+row.receiptDigest;
+      const completed=row.current&&!row.stopped&&!row.canceled&&row.receiptDigest&&row.receiptPath&&['PASS','FAIL'].includes(row.status);
+      if(!completed&&(!failure||!selected(options,failure.component)))continue;
+      const token=ticket(row)+'/'+row.receiptDigest;
       if(handled.has(token))continue;
       handled.add(token);
       const packet=await packetFor(options,id,row,leadId());
+      if(completed){await settle(row,packet);continue;}
       const issue=workerIssue(plan,row,packet,options.env);
       if(!issue)continue;
       const key=incidentKey(issue);
+      issue.failedEpoch=await settle(row,packet,key);
       if(!pending.has(key))pending.set(key,[]);
       pending.get(key).push({row,issue,packet});
     }
@@ -129,25 +182,29 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
   const diagnose=async plan=>{
     await scan(plan);
     const notes=[];
-    for(const [key,group] of pending){
+    let wait=Infinity;
+    for(const [key,group] of [...pending]){
       pending.delete(key);
       const valid=[];
       for(const stored of group){
         const {row}=stored;
         const current=plan.dispatches.filter(d=>d.current&&d.dispatchId===row.dispatchId);
-        if(current.length===1&&current[0].attempt===row.attempt&&current[0].receiptDigest===row.receiptDigest&&
+        if(current.length===1&&!current[0].canceled&&!current[0].stopped&&current[0].attempt===row.attempt&&current[0].receiptDigest===row.receiptDigest&&
           selected(options,stored.issue.component)&&isDeepStrictEqual(await packetFor(options,id,current[0],leadId()),stored.packet))valid.push(stored);
       }
       if(!valid.length)continue;
       const {row,issue,packet}=valid[0];
-      if(seen.has(key)){
-        notes.push(labelFor(issue.kind)+'复验后仍受阻。同条件不重复操作，保留现有回执，等待现场变化。');continue;
-      }
-      seen.set(key,true);
       if(valid.length>1)options.progress({step:'合并相同的环境故障',note:labelFor(issue.kind)+'影响 '+valid.length+' 项，共用一次排查。'});
-      const result=await resolve({...issue,count:valid.length,tickets:valid.map(item=>item.issue.ticket)},row,packet,plan);
+      const failedEpoch=Math.max(...valid.map(item=>item.issue.failedEpoch||0));
+      const result=await resolve({...issue,failedEpoch,count:valid.length,tickets:valid.map(item=>item.issue.ticket)},row,packet,plan);
+      if(result.again||result.method==='CHANGED'){
+        pending.set(key,valid);
+        wait=Math.min(wait,result.wait||300);
+        continue;
+      }
       if(!result.verified){
-        notes.push(labelFor(issue.kind)+'暂未通过复验，保留 '+valid.length+' 项，不重发同一故障。');continue;
+        notes.push(labelFor(issue.kind)+'尚待确认，保留原有回执。'+(options.compatibilityAction?.message||''));
+        continue;
       }
       for(const item of valid){
         const {row:r,packet:p}=item;
@@ -156,7 +213,8 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
           notes.push(r.dispatchId+' 的公共环境已恢复。该单不能自动重做，先核对原操作和结果，剩余步骤需在原授权内单独安排。');continue;
         }
         const input={taskId:id,dispatchId:r.dispatchId,attempt:r.attempt,retryOf:r.receiptDigest};
-        retries.set(r.dispatchId,{packet:p,input,reminded:false});
+        await watch(result,r,p);
+        retries.set(r.dispatchId,{packet:p,input,reminders:0});
         notes.push(plan.dispatchCapabilities?.compatibilityRetry===1?
           '复验通过。用下方项目入口 worker-dispatch prepare-chat -，标准输入为 '+JSON.stringify(input)+'。这会登记原单下一轮。':
           '复验通过。旧项目按 '+r.dispatchId+' 第 '+r.attempt+' 轮上下文，原样保留验收项、样本、操作边界、资源及依赖，用 prepare-chat 登记同一派单第 '+(r.attempt+1)+' 轮。');
@@ -164,13 +222,24 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
     }
     if(notes.length)return [...notes,
       '这是前置条件复验，业务状态仍以执行回执为准。仅重发上方明确允许的只读单，禁止扩权、重复造单、下载、提交或运行结果不明的步骤。重派后结束本轮，由 Pico 复查真实队列，再启动对应的新执行会话。继续其他独立项。',terminal].join('\n');
-    for(const {input,packet,reminded} of retries.values()){
+    for(const retry of retries.values()){
+      const {input,packet}=retry;
       const r=plan.dispatches.find(row=>row.current&&row.dispatchId===input.dispatchId);
-      if(!r||r.attempt!==input.attempt||r.receiptDigest!==input.retryOf)continue;
-      if(reminded||plan.dispatchCapabilities?.compatibilityRetry!==1)throw waiting();
-      retries.get(input.dispatchId).reminded=true;
-      return '原任务队列尚无已确认恢复的下一轮。请在本主会话实际执行下方 worker-dispatch prepare-chat -，输入 '+JSON.stringify(input)+'。不要领单、变更范围或直接测试。若已执行，读取当前队列并说明结果。\n'+terminal;
+      if(!r||r.attempt!==input.attempt||r.receiptDigest!==input.retryOf||r.canceled||r.stopped)continue;
+      if(!isDeepStrictEqual(await packetFor(options,id,r,leadId()),packet))throw waiting();
+      if(retry.reminders++>0){
+        options.progress({step:'主会话核对重派未生效的原因',note:'原单仍在，正在核对登记结果、依赖和资源占用。'});
+        await pause({wait:Math.min(60000,1000*2**Math.min(6,retry.reminders-2))});
+        const latest=await call(['chat-prd','--resume',id]);
+        if(latest?.taskId!==id||latest.registered!==true||latest.dispatchQueue?.running?.length!==0||
+          latest.dispatchQueue.action==='claim'||!latest.dispatches?.some(item=>item.current&&item.dispatchId===input.dispatchId&&item.attempt===input.attempt&&
+            !item.stopped&&!item.canceled&&item.receiptDigest===input.retryOf))return {again:true,wait:100};
+      }
+      const how=plan.dispatchCapabilities?.compatibilityRetry===1?'输入 '+JSON.stringify(input):
+        '旧项目请核对 '+r.dispatchId+' 第 '+r.attempt+' 轮原包，保留所有原字段，登记下一轮';
+      return '原任务队列尚无已确认恢复的下一轮。先核实上次登记报错、执行入口、资源和依赖，修复可处理的原因。确认未创建新轮次后，在本主会话实际执行 worker-dispatch prepare-chat -，'+how+'。不得重发已登记的单、领单、变更范围或直接测试。不要只回复计划或暂挂。\n'+terminal;
     }
+    if(Number.isFinite(wait))return {again:true,wait};
   };
   const validate=async row=>{
     if(!api)return;
@@ -182,5 +251,13 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
     retries.delete(row.dispatchId);
     active(options);
   };
-  return {claim,remember,diagnose,validate,guarded:()=>!!(pending.size||retries.size)};
+  const pause=async result=>{
+    active(options);
+    const sleep=api?.sleep||delay;
+    for(let time=Math.max(100,Math.min(result.wait||500,60000));time>0;time-=1000){
+      await sleep(Math.min(1000,time),undefined,{signal:options.signal});
+      active(options);
+    }
+  };
+  return {claim,remember,diagnose,validate,pause,guarded:()=>!!(pending.size||retries.size)};
 }

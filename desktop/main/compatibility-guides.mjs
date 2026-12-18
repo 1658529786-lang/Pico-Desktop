@@ -4,7 +4,7 @@ import {atomic} from './config.mjs';
 import {localFolder} from './materials.mjs';
 import {teamServer,teamProject} from './note-policy.mjs';
 
-const project=teamProject.slice(0,teamProject.lastIndexOf('/'))+'/pico-compatibility';
+export const compatibilityProject=teamProject.slice(0,teamProject.lastIndexOf('/'))+'/pico-compatibility';
 const guides={
   coordination:['COORD-01','coordination','按同机、同因、同资源合并排查。各派单回执及恢复条件分别核对。'],
   browser:['WEB-01','browser','接回原有普通浏览器，先检查扩展、授权窗口和空闲页，再区分页面可读性与网站登录。'],
@@ -29,7 +29,7 @@ function usable(row,id){
 // The compatibility project is data. Never import remote code or use a URL,
 // command, credential, or arbitrary file path supplied by the index.
 async function download(component,token,fetcher){
-  const [id,name]=guides[component],prefix=teamServer+'/api/v4/projects/'+encodeURIComponent(project)+'/repository/';
+  const [id,name]=guides[component],prefix=teamServer+'/api/v4/projects/'+encodeURIComponent(compatibilityProject)+'/repository/';
   const signal=AbortSignal.timeout(6500);
   const get=async endpoint=>{
     const response=await fetcher(prefix+endpoint,{method:'GET',headers:{'PRIVATE-TOKEN':token},redirect:'error',signal});
@@ -56,7 +56,7 @@ async function download(component,token,fetcher){
   const notes=body.split(/\r?\n/).filter(line=>/^(?:\d+\. |- |\| )/.test(line)&&safe(line,350)&&
     !/(https?:|file:|\\\\|[a-z]:\\|[\x00-\x08]|(?:cookie|token|secret|密码|凭据)\s*[:=]|^.*\|[- ]+\|)/i.test(line)).slice(0,8);
   if(!notes.length)throw Error('GUIDE');
-  return {id,notes,revision,at:Date.now()};
+  return {id,notes,revision,at:Date.now(),verifiedNotes:index.verifiedNotes==='guides/verified'};
 }
 export async function guideFor(options,component,{fetcher=fetch}={}){
   if(!Object.hasOwn(guides,component))throw Error('UNKNOWN_COMPONENT');

@@ -207,7 +207,7 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
         if(group.lead!==id)throw mismatch();
         const prior=await read(call,id);
         verifyThread(prior,id,cwd,tag,group.sectionId);
-        if(prior.status?.type==='active')throw new NeedsInput('主会话仍在运行，未重复发送。','dispatch');
+        if(prior.status?.type==='active')throw Object.assign(new NeedsInput('主会话仍在运行，未重复发送。','dispatch'),{leadActive:true});
         const loaded=await call('thread/resume',{...scope,threadId:id,excludeTurns:true});
         verifyThread(loaded?.thread,id,cwd,tag,group.sectionId);
       }else{

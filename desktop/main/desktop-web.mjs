@@ -3,7 +3,7 @@ import {lstat,readFile,realpath} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {NeedsInput} from './codex-run.mjs';
 
-export const desktopBrowserRule='运营 Web 只用 Codex 桌面端已授权的普通浏览器扩展。先在桌面会话核对可用的 Chrome 或 Edge 页面通道，确认有可用的已授权浏览器后才领取派单。优先复用同一浏览器窗口的原标签和站内页签。没有可用原页时，在该窗口按本需求名称建立标签组，使用后台空闲标签。不打开无痕、访客、临时配置、独立浏览器、内置浏览器或另一窗口。不用系统输入，不复制登录态。禁止用命令、脚本或整单验证入口另起浏览器。页面通道不可用时保留本轮待接单，说明连接状态，不据此判定网站登录失效或测试失败。专用窗口相关的历史回执只作记录。';
+export const desktopBrowserRule='运营 Web 只用 Codex 桌面端已授权的普通浏览器扩展。先在桌面会话核对可用的 Chrome 或 Edge 页面通道，确认有可用的已授权浏览器后才领取派单。领单后复用同一浏览器窗口内与登记入口来源、应用路径均匹配的原标签和站内页签。没有可用原页时，在该窗口按本需求名称建立标签组，使用后台空闲标签直达本单登记地址。不要使用书签、收藏夹、历史记录或地址栏联想，不得切到其他主体或环境。不打开无痕、访客、临时配置、独立浏览器、内置浏览器或另一窗口。不用系统输入，不复制登录态。禁止用命令、脚本或整单验证入口另起浏览器。页面通道不可用时保留本轮待接单，说明连接状态，不据此判定网站登录失效或测试失败。专用窗口相关的历史回执只作记录。';
 const offline=()=>new NeedsInput('执行会话未连接到普通浏览器，保留原派单，先继续独立项。','desktopOffline');
 const waiting=()=>new NeedsInput('桌面浏览器派单已保留。请在 Codex 桌面端打开本轮执行会话，核对普通 Chrome 或 Edge 的扩展连接。Pico 会自动收取本轮回执，无需重新提测。','desktop');
 export const desktopChannels='以当前 cua_repl 工具说明及实际列举结果为准。仅选择明确已接入的普通 Chrome 或 Edge。兼容 type 为 extension 且 family 为 chrome 或 edge 的记录，也识别工具明确标注的 chrome 或 edge 浏览器入口，ID 可以是数字或字符串。不要凭浏览器进程、同名标题推定连接，排除内置、匿名和未授权配置。';

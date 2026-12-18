@@ -204,7 +204,7 @@ export async function probeMini(port,profile,signal,WebSocketClass=globalThis.We
         let grants=[],locationAllowed=false;
         if(authorize&&['qa','stage'].includes(profile.environment)){
           try{
-            grants=await allowMiniPermissions(method=>method==='authorizeAllow'
+            if(authorize===true)grants=await allowMiniPermissions(method=>method==='authorizeAllow'
               ?wait('message','Tool.native',[],true,{method,data:null}):wait('message',method),{signal,progress});
             locationAllowed=(await wait('message','getSetting'))?.authSetting?.['scope.userLocation']===true;
           }catch{signal.throwIfAborted();} // An older IDE can still show the page.
@@ -324,6 +324,23 @@ async function attachProject({home,source,ide,profile,signal,progress,cli=ideCom
 
 // Only the Codex descendants of a verified run receive its session. The
 // persisted descriptor is not an instruction to execute a local program.
+export async function observeMiniSession({home,config,env,signal},kind){
+  const effective={QA_WECHAT_DEVTOOLS_DIR:config.enabled.includes('mini')?config.values.QA_WECHAT_DEVTOOLS_DIR:''};
+  if(!await applyMiniSession({home,config,env:effective,base:env}))return {method:'ATTACH'};
+  const key=effective.PICO_MINI_PROFILE;
+  const [subject,environment]=key.split('.');
+  const {miniProfile}=await import('./mini-source.mjs');
+  const profile=await miniProfile(config.workspace,{subject,environment});
+  const file=join(home,'本地数据','miniapp',key,'active.json');
+  const {owner,port,signature}=JSON.parse(await readFile(file,'utf8'));
+  const ide=effective.QA_WECHAT_DEVTOOLS_DIR,project=effective['MINIAPP_'+subject.toUpperCase()+'_PROJECT_PATH'];
+  if(signature!==hash(JSON.stringify([key,project,effective.PICO_MINI_COMMIT,ide,port]))||
+    !owner||await listenerOwner(ide,port,signal)!==owner)return {method:'BUSY'};
+  const view=await probeMini(port,profile,signal,globalThis.WebSocket,'observe');
+  if(await listenerOwner(ide,port,signal)!==owner)return {method:'BUSY'};
+  if(kind==='MINI_ACCESS'&&!view.locationAllowed)return {method:'PERMISSION_CHECK'};
+  return {verified:true,method:kind==='MINI_ACCESS'?'PERMISSION_READBACK':'MINI_RENDER'};
+}
 export async function applyMiniSession({home,config,env,base=process.env}){
   const key=base.PICO_MINI_PROFILE;
   if(!/^(hn|yc|nj)\.(qa|stage)$/.test(key)||!/^[a-f0-9]{40}$/.test(base.PICO_MINI_COMMIT))return false;

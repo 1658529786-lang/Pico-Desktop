@@ -140,11 +140,11 @@ export function verifyAssignedPhone(items,packet){
   const ref=ids[0].slice(prefix.length).toLowerCase();
   const matches=items.filter(d=>d.platform===platform&&!d.simulated&&
     [d.id,d.id?.split('-').at(-1),d.serial?.toLowerCase(),d.serial&&hash(d.serial).slice(0,20)].filter(Boolean).includes(ref));
-  if(matches.length!==1)return wait;
+  if(matches.length!==1)return matches.length?wait:{verified:false,method:'DEVICE_OFFLINE'};
   const [d]=matches;
-  if(d.busy||d.gated||d.repairing||d.externalBusy)return wait;
+  if(d.busy||d.gated||d.repairing||d.externalBusy)return {verified:false,method:'DEVICE_BUSY'};
   if(d.trustNeeded||d.state==='unauthorized')return {manual:true,method:'TRUST_PHONE'};
-  if(!d.online||d.hint||d.needsImage)return wait;
+  if(!d.online||d.hint||d.needsImage)return {verified:false,method:d.online?'DEVICE_SERVICE':'DEVICE_OFFLINE'};
   const verified=platform==='android'?d.target===true&&d.sdk>=26:
     d.wda===true&&d.developer!==false&&d.image!==false&&(!d.tunnel||d.tunnel==='ready');
   return {verified,method:platform==='android'?'ADB_PACKAGE':'IOS_DEVICE'};

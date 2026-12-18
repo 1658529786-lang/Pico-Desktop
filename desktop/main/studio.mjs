@@ -24,6 +24,7 @@ import {installUponExit} from './install-update.mjs';
 import {releasePage} from './release.mjs';
 import {personal} from './config.mjs';
 import {TeamLibrary} from './team.mjs';
+import {syncRecoveryNotes} from './recovery-sync.mjs';
 import {syncProject,projectInUse,workflowNotice} from './team-project.mjs';
 import {projectPrompt,toolPrompt} from './project-assistant.mjs';
 import {teamUrl} from './note-policy.mjs';
@@ -228,6 +229,9 @@ export class Studio {
     loop(Math.max(9000,c.refresh*1000),()=>this.readProcesses());
     loop(Math.max(8500,c.refresh*1000),()=>this.readHud());
     if(this.projectStatus.enabled)loop(15*60000,()=>this.pullProject());
+    if(c.enabled.includes('gitlab')&&c.values.GITLAB_PAT)
+      loop(5*60000,()=>syncRecoveryNotes({home:this.home,config:c,rt:this.rt,
+        checkpoint:()=>{if(g!==this.generation)throw Error('PROJECT_CHANGED');}}));
     if(team.enabled){
       loop(15*60000,()=>this.syncTeam(true));
       loop(60000,async()=>{if(!team.busy){await team.reload();await team.scan();}});

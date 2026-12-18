@@ -4,6 +4,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {hash} from './config.mjs';
 import {incidentStore} from './compatibility-store.mjs';
 import {guideFor,guideNote} from './compatibility-guides.mjs';
+import {recoveryReferences} from './recovery-sync.mjs';
 
 const labels={
   WEB_EXTENSION:'Codex 普通浏览器连接',WEB_PAGE:'浏览器原标签读取',WEB_SESSION:'站点登录状态',
@@ -112,7 +113,7 @@ export async function repairIssue(options,issue,diagnose,{
     db=await store(options.home);
     h=db.acquire(issue);
     const joined=!h.owner;
-    for(let i=0;!h.owner&&h.state==='diagnosing'&&i<joinLimit;i++){
+    for(let i=0;!issue.continuous&&!h.owner&&h.state==='diagnosing'&&i<joinLimit;i++){
       if(!i)publish(options,issue,h,'等待同一故障的排查结果',name+' · 已合并 '+h.count+' 项，保留各自的原任务和轮次。');
       await sleep(joinInterval,undefined,{signal:options.signal});check(options);
       h=db.inspect(h);
@@ -128,21 +129,45 @@ export async function repairIssue(options,issue,diagnose,{
       const book=await guide(options,issue.component);
       active();
       const methods=db.lessons(issue.kind).map(r=>r.method);
-      const context=guideNote(book)+(methods.length?'\n本机同类故障曾通过验证的方法编号 '+methods.join('、')+'。本次仍须单独验证。':'');
-      const result=await diagnose({active,context,book,methods});
+      const known=issue.continuous?await recoveryReferences(options,issue.kind,book):[];
       active();
-      h=db.finish(handle,{state:result?.verified===true?'verified':result?.manual===true?'manual':'waiting',
-        method:result?.method||'',guide:book.id});
+      const context=guideNote(book)+(methods.length?'\n本机同类故障曾通过验证的方法编号 '+methods.join('、')+'。本次仍须单独验证。':'')+
+        (known.length?'\n原派单已独立复验的方案，仅作参考 '+JSON.stringify(known):'');
+      const result=await diagnose({active,context,book,methods,
+        record:issue.continuous?db.journal(handle)||{round:0,history:[]}:undefined,
+        save:detail=>{active();db.checkpoint(handle,detail);}});
+      active();
+      h=db.finish(handle,{state:result?.verified===true?'verified':result?.manual===true?'manual':
+        issue.continuous&&result?.method==='CHANGED'?'interrupted':'waiting',
+        method:result?.method||'',guide:book.id,detail:result?.detail,due:result?.due});
     }
     const notify=h.state==='manual'&&db.notify(h);
     const verified=h.state==='verified';
-    publish(options,issue,h,verified?'已恢复'+name:h.state==='manual'?'等待本人操作':'保留原任务，等待环境恢复',
+    if(issue.continuous){
+      const detail=db.journal(h);
+      if(h.method==='CHANGED')return {...h,joined,verified:false,again:true,wait:300};
+      if(h.state==='diagnosing'||h.state==='waiting'||h.state==='interrupted'||h.state==='superseded'){
+        const wait=h.state==='diagnosing'?1500:Math.max(300,(h.due||Date.now()+2500)-Date.now());
+        const again=h.state==='diagnosing'?'等待同一故障的排查结果':'主会话继续排查'+name;
+        const note=h.state==='diagnosing'?'共用同一轮排查，其他独立项可继续。':
+          '复验未通过，已保留第 '+(detail?.round||1)+' 次排查结果。约 '+Math.ceil(wait/1000)+' 秒后重新核对并换方案。';
+        publish(options,issue,h,again,note);
+        return {...h,joined,verified:false,again:true,wait};
+      }
+    }
+    publish(options,issue,h,verified?(issue.continuous?'连接检查通过，等待原步骤复验':'已恢复'+name):
+      h.state==='manual'?'等待本人操作':'保留原任务，等待环境恢复',
       name+' · '+(joined?'复用同一故障的排查结果，':'')+(verified?'逐项核对各自的执行条件。':'其他独立项可继续。'));
-    return {state:h.state,kind:h.kind,count:h.count,verified,notify,joined,guide:h.guide,method:h.method};
+    return {state:h.state,kind:h.kind,count:h.count,verified,notify,joined,guide:h.guide,method:h.method,
+      ...(issue.continuous?{scope:h.scope,epoch:h.epoch}:{})};
   }catch(error){
     if(h?.owner)try{db.finish(h,{state:'interrupted'});}catch{}
     check(options);
-    if(error?.name==='PicoPause'||error?.reason)throw error;
+    if(error?.name==='PicoPause'||error?.reason||error?.code==='ERR_ASSERTION')throw error;
+    if(issue.continuous){
+      publish(options,issue,{state:'diagnosing',count:1},'正在重新核对排障记录',name+'暂未连通，保留当前轮次，稍后接回原主会话。');
+      return {state:'waiting',kind:issue.kind,verified:false,again:true,wait:5000};
+    }
     publish(options,issue,{state:'waiting',count:1},'等待环境复核',name+'暂时不能确认，已保留原轮次，不重复操作。');
     return {state:'waiting',kind:issue.kind,verified:false};
   }finally{clearInterval(timer);db?.close();}

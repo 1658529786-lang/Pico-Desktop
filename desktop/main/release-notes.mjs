@@ -1,6 +1,11 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.1.6',[
+    '后台测试按主体、平台和环境直接定位入口，换电脑无需准备浏览器书签。',
+    '接回浏览器时核对具体应用，避免进入同域名下的其他后台。保留已登记的站内登录跳转。',
+    '自动排障未奏效时，Codex 主会话会根据新结果继续尝试其他方案。原步骤复验通过后再记录有效方法。'
+  ]],
   ['1.1.5',[
     '小程序按本轮主体和环境取得对应前端。微信开发者工具自动信任已核实的测试工程，模拟器自动处理定位等原生授权。',
     '环境故障交由 Codex 按需排查，同一故障合并处理。恢复后沿原任务继续，历史取消单单独统计。',
