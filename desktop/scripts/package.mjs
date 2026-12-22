@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync,existsSync,statSync,mkdirSync,readdirSync,cop
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import sharp from 'sharp';
+import {gatewayFiles,gatewayRoot} from './check-public.mjs';
 import {prepareCodex} from './codex-runtime.mjs';
 import {prepareOffice} from './office-runtime.mjs';
 import {preparePwsh} from './powershell.mjs';
@@ -51,7 +52,11 @@ const vital=['rt/node/node.exe',
  'Pico.exe','resources/app/package.json','resources/app/main/index.mjs','resources/app/template/manifest.json','resources/app/ui/ui.js','resources/app/ui/ui.css'];
 writeFileSync(join(image,'components.gz'),gzipSync(JSON.stringify(sizes)));
 const appNames=readdirSync(app,{recursive:true,withFileTypes:true}).filter(e=>e.isFile()).map(e=>relative(image,join(e.parentPath,e.name)).replaceAll('\\','/'));
-if(appNames.some(f=>!/^resources\/app\/(?:[a-zA-Z-.]+\.json$|(?:shared|template|node_modules\/smol-toml|ui|repair|assets|main)\/)/.test(f)))throw Error('应用中存在未登记文件。');
+const intake=new Map(gatewayFiles.map(file=>['resources/app/upstream/'+file,file]));
+for(const [entry,file] of intake){
+  if(!appNames.includes(entry)||hash(join(image,entry))!==hash(join(gatewayRoot,file)))throw Error('接单服务文件缺失或与源码不一致 '+file);
+}
+if(appNames.some(f=>!intake.has(f)&&!/^resources\/app\/(?:[a-zA-Z-.]+\.json$|(?:shared|template|node_modules\/smol-toml|ui|repair|assets|main)\/)/.test(f)))throw Error('应用中存在未登记文件。');
 const shellTools=[...preparePwsh(),...prepareCodex(),...prepareOffice()];
 // Override the stale binary notice in a pre-1.1 runtime cache. It will
 // still be authenticated as a normal, independently changeable entry.

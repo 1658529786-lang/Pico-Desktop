@@ -12,7 +12,13 @@ export function externalRepo(...parts) {
 }
 
 const requireModule = createRequire(import.meta.url);
+const applications=(env,app,rel='MacOS')=>['/Applications',env.HOME&&join(env.HOME,'Applications')]
+  .filter(Boolean).map(root=>join(root,app+'.app','Contents',rel));
 export function browserCandidates(env = process.env, rt = runtimeDirectory(env)) {
+  if(process.platform==='darwin'){
+    const browser=name=>applications(env,name,'MacOS/'+name).find(file)||'';
+    return {chrome:browser('Google Chrome'),edge:browser('Microsoft Edge')};
+  }
   const folders = roots(env);
   const pick = (relative,exe) => [...folders.map(dir => join(dir,relative,exe)), ...pathDirs(env).map(dir => join(dir,exe))].find(file) || '';
   return {
@@ -67,20 +73,32 @@ const file = path => { try { return !!path && isAbsolute(path) && statSync(path)
 export function runtimeDirectory(env = process.env) {
   const candidates = [env.PICO_RUNTIME_DIR, resolve(dirname(process.execPath),'..'),
     env.LOCALAPPDATA && join(env.LOCALAPPDATA,'Programs','Pico','app','rt'), env.USERPROFILE && join(env.USERPROFILE,'Pico','app','rt')];
-  return candidates.find(dir => dir && file(join(dir, 'node', 'node.exe')) && existsSync(join(dir, 'node_modules'))) || '';
+  return candidates.find(dir => dir && file(join(dir,'node',process.platform==='darwin'?'node':'node.exe')) && (process.platform==='darwin'||existsSync(join(dir,'node_modules')))) || '';
 }
 export function runtimeTool(envKey, subPath, executable, env = process.env) {
   if (env[envKey]) return file(env[envKey]) ? env[envKey] : '';
   const rt = runtimeDirectory(env);
+  if(process.platform==='darwin'){
+    executable=executable.replace(/\.exe$/i,'');
+    subPath=subPath.replace(/\.exe$/i,'');
+  }
   return [rt && join(rt, subPath), ...pathDirs(env).map(dir => join(dir, executable))].find(file) || '';
 }
 export function hbuilderDirectory(env = process.env) {
+  if(process.platform==='darwin')return env.HBUILDERX_HOME||applications(env,'HBuilderX').find(dir=>file(join(dir,'HBuilderX')))||'';
   return env.HBUILDERX_HOME || [...roots(env).map(dir => join(dir, 'HBuilderX')), ...pathDirs(env)]
     .find(dir => file(join(dir,'HBuilderX.exe'))) || '';
 }
 
 export const wechatVersion = '1.06.2504010';
 export function isPinnedIde(dir) {
+  if(process.platform==='darwin'){
+    if(!dir||!file(join(dir,'cli'))||basename(dir)!=='MacOS'||!dirname(dir).endsWith('.app/Contents'))return false;
+    for(const pkg of ['Resources/app.nw/package.json','Resources/package.nw/package.json','MacOS/code/package.nw/package.json']){
+      try{if(JSON.parse(readFileSync(join(dir,'..',pkg),'utf8')).version===wechatVersion)return true;}catch{}
+    }
+    return false;
+  }
   if (!dir || !file(join(dir,'cli.bat'))) return false;
   try { return JSON.parse(readFileSync(join(dir,'code','package.nw','package.json'),'utf8').replace(/^\uFEFF/, '')).version === wechatVersion; }
   catch { return false; }
@@ -88,6 +106,7 @@ export function isPinnedIde(dir) {
 let registered = [], refreshed = 0, loading;
 export function wechatDirectory(env = process.env, discovered = registered) {
   if (env.QA_WECHAT_DEVTOOLS_DIR) return env.QA_WECHAT_DEVTOOLS_DIR;
+  if(process.platform==='darwin')return ['wechatwebdevtools','微信开发者工具'].flatMap(n=>applications(env,n)).find(isPinnedIde)||'';
   const standard = roots(env).flatMap(root => ['腾讯科技/微信开发者工具','Tencent/微信web开发者工具','Tencent/微信开发者工具',
     'Tencent/WeChat DevTools','微信web开发者工具','微信开发者工具','WeChat DevTools'].map(p => join(root,p)));
   const options = [...discovered,...standard,...pathDirs(env)].filter(dir => dir && isAbsolute(dir));

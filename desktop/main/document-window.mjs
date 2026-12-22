@@ -2,16 +2,38 @@
 // shares the existing desktop extension. Pico has no secondary web profile.
 import {submittedDocument,checkedDocumentText} from './document-tool.mjs';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {accessFailure} from './prd-access.mjs';
 import {intakeIssue,repairIssue} from './compatibility.mjs';
 import {readDesktopDocument} from './desktop-link.mjs';
 
 // Keep retries inside documentTool's single cached request. Never share
 // content across tasks or pass command text, credentials or KB notes to a tab.
-export async function readWithRecovery(open,doc,options){
+const transport=new Set(['BROWSER_MISSING','DESKTOP_PENDING','DESKTOP_HOST','DESKTOP_BUSY']);
+export async function readWithRecovery(open,doc,options,{sleep=delay}={}){
   const {signal,progress}=options;
   const read=repair=>open(doc,signal,progress,{...options,documentRecovery:repair});
-  try{return await read(false);}
+  // Only an interactive intake can keep the consumer alive. The reader
+  // rejoins the exact queued document, never displaces another submission.
+  // Authorization, incomplete receipts and site errors are not transport.
+  const interactive=async()=>{
+    const waits=[1000,3000,10000,30000,60000,120000,300000];
+    for(let attempt=0;;attempt++){
+      signal.throwIfAborted();options.checkpoint?.();
+      try{return await read(attempt>0);}
+      catch(e){
+        signal.throwIfAborted();options.checkpoint?.();
+        const code=accessFailure(e.message).code;
+        if(e.reason||!transport.has(code))throw e;
+        const ms=waits[Math.min(attempt,waits.length-1)];
+        progress?.({step:code==='DESKTOP_BUSY'?'等待原接单会话空闲':'Pico 正在自动恢复文档连接',
+          note:'保留原请求和登录状态，'+ms/1000+' 秒后自动接续。可随时暂停。'});
+        const stop=options.startTiming?.('browserRepair');
+        try{await sleep(ms,undefined,{signal});}finally{stop?.();}
+      }
+    }
+  };
+  try{return await (options.wakeDocument&&options.home?interactive():read(false));}
   catch(first){
     signal.throwIfAborted();options.checkpoint?.();
     const code=accessFailure(first.message).code;
@@ -31,7 +53,7 @@ export async function readWithRecovery(open,doc,options){
         active();error=e;
         if(e.reason)throw e;
         const reason=accessFailure(e.message).code;
-        return {manual:['BROWSER_MISSING','DESKTOP_HOST','DESKTOP_PENDING'].includes(reason),method:'REBIND_DOCUMENT'};
+        return {method:transport.has(reason)?'BRIDGE_OFFLINE':'REBIND_DOCUMENT'};
       }
     });
     signal.throwIfAborted();options.checkpoint?.();

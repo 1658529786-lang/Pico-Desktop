@@ -9,10 +9,10 @@ import {loginKeys} from '../shared/web-accounts.mjs';
 const icons={gitlab:GitFork,android:Smartphone,ios:Smartphone,web:Globe,mini:Scan,source:Code2,data:Database,service:Server,llm:Sparkles};
 export const envChoices=[['qa','QA 测试'],['stage','预发'],['product','生产']];
 export const subjects=[['','从正文识别'],['海南','海南'],['南京','南京'],['银川','银川']];
-export function PathInput({value,onChange,type='folder',placeholder,label,disabled=false}){
+export function PathInput({value,field,onChange,type='folder',placeholder,label,disabled=false}){
   const {notify}=useApp();
   async function choose(){
-    try { const path=await api('browse',{type});if(path)onChange(path); } catch(e){notify(e.message,'coral');}
+    try { const path=await api('browse',{type,field});if(path)onChange(path); } catch(e){notify(e.message,'coral');}
   }
   return <div className="path-input"><input type="text" disabled={disabled} value={value||''} aria-label={label} onChange={e=>onChange(e.target.value)} placeholder={placeholder||'使用自动检测结果'} spellCheck={false}/>
     <Btn icon={FolderOpen} disabled={disabled} title={'选择'+(label||'路径')} onClick={choose}/></div>;
@@ -23,7 +23,13 @@ function Secret({enabled,label,name,value,placeholder,change,saved}){
     {saved&&value===undefined?<Btn ghost title="移除已保存的值" icon={Trash2} onClick={()=>change('')}/>:<Btn ghost onClick={()=>toggle(!show)} title={show?'隐藏':'查看'} icon={show?EyeOff:Eye}/>}</div>;
 }
 function Options({options,set,group,brief=false}){
-  const {act}=useApp();
+  const {act,state}=useApp();
+  const macHints=state.platform==='darwin'?{
+    HOSPITAL_IOS_GO_IOS:'内置 go-ios，可指定本机 ios 程序',QA_WECHAT_DEVTOOLS_DIR:'可直接选择微信开发者工具 1.06.2504010 的 .app',HBUILDERX_HOME:'可直接选择 HBuilderX.app',
+    JAVA_HOME:'内置 JDK 17，可直接选择 .jdk',HOSPITAL_WHITEBOX_JAVA_HOME:'内置 JDK 8，可直接选择 .jdk',APPIUM_MCP_NODE_MODULES:'Appium 与驱动所在的 node_modules',
+    HOSPITAL_IOS_INSPECTOR_PYTHON:'已安装 pymobiledevice3 的 Python 3',
+    MINIAPP_MINIUM_PYTHON:'本机 Minium Python 3',PRD_SPREADSHEET_PYTHON:'本机 Python 3 和 openpyxl'
+  }:{};
   const on=options.enabled.includes(group);
   const edit=(k,value)=>{
     const values={...options.values,[k]:value};
@@ -45,13 +51,14 @@ function Options({options,set,group,brief=false}){
       <button type="button" className="link web-advanced" aria-expanded={custom} onClick={()=>expand(!custom)}>
         <Settings2 size={15}/>{custom?'收起高级配置':'登录态、H5 与窗口设置'} {custom?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button></>}
     <div className={cn('form-grid',inputs.length<4&&'single')}>
-    {inputs.map(([k,label,type,hint])=>{
+    {inputs.map(([k,label,type,defaultHint])=>{
+      const hint=macHints[k]||defaultHint;
       const value=options.values[k],saved=options.saved?.includes(k);
       const change=v=>edit(k,v);
       return <Field key={k} className={cn((['folder','file'].includes(type)||group==='gitlab')&&'span2')} label={<span title={k}>{label}</span>} info={k==='GITLAB_PAT'?<button className="link accent" onClick={()=>act('site',{id:'gitlab'})}>创建令牌 <ExternalLink size={12}/></button>:type==='secret'&&saved&&value===undefined?<span className="saved">已保存</span>:null}
         help={value===''&&type==='secret'&&saved?'保存后将移除此项':null}>
         {type==='flag'?<Toggle value={value==='1'} title={label} onChange={v=>change(v?'1':'0')}/>:
-        ['folder','file'].includes(type)?<PathInput label={label} type={type} value={value} onChange={change} placeholder={hint}/>:
+        ['folder','file'].includes(type)?<PathInput field={k} label={label} type={type} value={value} onChange={change} placeholder={hint}/>:
         type==='secret'?<Secret value={value} saved={saved} enabled={on} label={label} change={change} placeholder={hint}/>:
         <input aria-label={label} value={value||''} onChange={e=>change(e.target.value)} placeholder={hint||'可选'} autoComplete="off"/>}
       </Field>;
@@ -62,7 +69,7 @@ function Options({options,set,group,brief=false}){
     {mini&&<><button type="button" className="link" aria-expanded={custom} onClick={()=>expand(!custom)}>{custom?'收起可选设置':'自定义 IDE、工程、端口和账号'} {custom?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>
       <Note>确认小程序测试后，Pico 会用本人 GitLab 令牌核对前端，按主体和环境准备代码。缺少适配的微信开发者工具时，单独征得授权再下载。本轮已核实的工程自动信任并运行。定位等原生授权会自动处理，随后核对模拟器实际页面。</Note></>}
       {group==='service'&&<Note>PMS 令牌仅用于已授权的项目接口。提交 PRD 链接无需填写，Codex 会使用浏览器读取正文。</Note>}
-      {group==='ios'&&<Note>Windows 需能识别 iPhone。WebView 需开启“Web 检查器”，原生操作另需已签名的 WDA。</Note>}
+      {group==='ios'&&<Note>电脑需能识别 iPhone。WebView 需开启“Web 检查器”，原生操作另需已签名的 WDA。</Note>}
     {group==='source'&&<Note>仓库根目录用于 GitLab 同步与白盒执行。配置自定义目录后，请先核对已有项目也已支持该路径选项。</Note>}
   </div>;
 }
@@ -141,10 +148,11 @@ function Workspace({options:o,set,initial=false}){
   </div>;
 }
 function Display({options:o,set}) {
+  const {state}=useApp();
   return <div className="settings-block">
     <div className="setting-row"><div className="grow"><strong>外观</strong></div><Tabs options={[['dark','深色'],['light','浅色'],['system','跟随系统']]} value={o.appearance} onChange={appearance=>set({appearance})}/></div>
     <div className="setting-row"><div className="grow"><strong>任务刷新间隔</strong></div><Tabs value={o.refresh} onChange={refresh=>set({refresh})} options={[3,5,10,30].map(x=>[x,x+' 秒'])}/></div>
-    <SwitchRow title="关闭窗口时保留在托盘" value={o.minimizeTray} onChange={minimizeTray=>set({minimizeTray})}/>
+    <SwitchRow title={state.platform==='darwin'?'关闭窗口时保留在菜单栏':'关闭窗口时保留在托盘'} desc={state.platform==='darwin'?'关闭主窗口后继续接收提测。按 ⌘ Q 可完全退出并停止接单。':undefined} value={o.minimizeTray} onChange={minimizeTray=>set({minimizeTray})}/>
     <SwitchRow title="自动准备设备环境" value={o.autoSetup} onChange={autoSetup=>set({autoSetup})} desc="修复 ADB 和 go-ios，按需联网准备 Apple 设备驱动和开发者镜像。仅为已确认的手机复用签名安装包。"/>
     <SwitchRow title="界面动效" value={o.motion} onChange={motion=>set({motion})}/>
   </div>;
@@ -154,7 +162,7 @@ function Connections({options:o,set,setup=false}){
   return <div className="settings-block">
     <div className="connection-row"><Provider id="codex" size={22}/><div className="grow"><b>Codex</b><p>{s.env?.codex?'已检测到本机客户端':'未检测到客户端，可稍后安装或指定路径'}</p></div><button className="link" onClick={()=>act('site',{id:'codex'})}>{s.env?.codex?'使用指南':'安装指引'} <ArrowUpRight size={13}/></button></div>
     {setup?<SwitchRow title="接入项目 MCP" value={!!o.connectMcp} onChange={connectMcp=>set({connectMcp})} desc="将 pico 和 pico_gitlab 写到本项目的 .codex/config.toml。需在 Codex 中信任该目录。"/>:
-      <Field label="Codex CLI 程序"><PathInput type="file" value={o.codex} label="Codex CLI 程序" onChange={codex=>set({codex})} placeholder={s.env?.codex||'选择 codex.exe'}/></Field>}
+      <Field label="Codex CLI 程序"><PathInput field="codex" type="file" value={o.codex} label="Codex CLI 程序" onChange={codex=>set({codex})} placeholder={s.env?.codex||'选择 Codex CLI 程序'}/></Field>}
   </div>;
 }
 function EnvironmentCheck({options,brief=false,dirty=false}) {
@@ -208,7 +216,7 @@ export function Welcome(){
       <div className="welcome-preview"><div className="preview-grid"/><div className="preview-pill"><AppLogo size={21}/><div className="preview-ring"><Check size={12}/></div><span className="mint">就绪</span><i/><Smartphone className="blue" size={16}/><Cpu className="violet" size={17}/><Provider id="codex" size={16}/></div>
       <div className="preview-card">{[['mint',76],['blue',47],['violet',64]].map(([kind,w])=><div className={cn('row',kind)} key={kind}><Dot kind={kind}/><i style={{width:w+'%'}}/><b/></div>)}</div></div>
       <ol>{steps.map(([Icon,title,detail])=><li className="complete" key={title}><div><Icon size={15}/></div><span><b>{title}</b><small>{detail}</small></span></li>)}</ol>
-      <div className="spacer"/><div className="local"><LockKeyhole size={14}/>个人凭据由当前 Windows 账户加密</div>
+      <div className="spacer"/><div className="local"><LockKeyhole size={14}/>个人凭据由本机账户加密</div>
     </aside>
     <div className="welcome-content">
       <div className="wizard-title"><small>首次使用</small>
@@ -259,13 +267,13 @@ export function Settings({route}){
         <Connections options={o} set={set}/><div className="setting-row"><div className="grow"><strong>项目 MCP</strong><p>{state.link?.error|| (state.link?.stale?'项目路径已变化，请在连接管理中更新':state.link?.repaired?'已备份并更新接入路径，请在 Codex 中重新载入':state.link?.linked?'当前项目已接入 pico 和 pico_gitlab':'在受信任的目录中向 Codex 提供项目工具')}</p></div><Btn small onClick={()=>open('codex',{})}>连接管理</Btn></div>
       </>:tab==='check'?<EnvironmentCheck options={state.config||o} dirty={dirty}/>:tab==='updates'?<SoftwareUpdates dirty={dirty||busy}/>:enabled?<Options group={tab} options={o} set={set}/>:<Empty icon={icons[tab]} title="尚未启用" desc="打开开关即可编辑此模块。关闭时保留已填写的值，执行器仍可使用原项目自带配置。"><Btn small onClick={()=>set({enabled:[...o.enabled,tab]})}>启用模块</Btn></Empty>}
       </Card>
-      {Object.hasOwn(groups,tab)&&<p className="helper"><ShieldCheck size={15}/>凭据按当前 Windows 账户加密。配置变更在保存后用于新进程。</p>}
+      {Object.hasOwn(groups,tab)&&<p className="helper"><ShieldCheck size={15}/>凭据按当前系统账户加密。配置变更在保存后用于新进程。</p>}
       {state.migration&&tab==='workspace'&&<Note kind={state.migration.missing.length?'amber':'mint'}><div>
         {!!state.migration.adjusted.length&&<>已适配当前电脑的{state.migration.adjusted.join('、')}。<button className="link" onClick={()=>act('codex.backup')}>查看备份</button></>}
         {!!state.migration.missing.length&&<>请重新选择本机位置 · {state.migration.missing.join('、')}</>}
       </div></Note>}
       {state.modified.length>0&&tab==='workspace'&&<Note kind="amber">有 {state.modified.length} 个文件与团队或内置版本不同，已保留本机内容。{state.modified.join('、')}</Note>}
-      {tab==='general'&&<div className="row about"><AppLogo size={21}/><strong>Pico</strong><span>{state.updates.version} · Windows x64</span><button className="link" onClick={()=>select('updates')}>软件更新 <ChevronRight size={13}/></button><div className="spacer"/><button className="link" onClick={()=>open('guide')}>使用指南</button><button className="link" onClick={()=>act('open',{kind:'rt'})}>第三方声明<ArrowUpRight size={13}/></button></div>}
+      {tab==='general'&&<div className="row about"><AppLogo size={21}/><strong>Pico</strong><span>{state.updates.version} · {state.platform==='darwin'?'macOS '+(state.architecture==='arm64'?'Apple 芯片':'Intel'):'Windows x64'}</span><button className="link" onClick={()=>select('updates')}>软件更新 <ChevronRight size={13}/></button><div className="spacer"/><button className="link" onClick={()=>open('guide')}>使用指南</button><button className="link" onClick={()=>act('open',{kind:'rt'})}>第三方声明<ArrowUpRight size={13}/></button></div>}
       </div>
     </div>
   </Page>;

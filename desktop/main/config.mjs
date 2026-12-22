@@ -1,3 +1,4 @@
+import {macPaths,macProgram,macVault} from './macos.mjs';
 import {hudOptions} from '../shared/hud-options.mjs';
 import {execFile} from 'node:child_process';
 import {existsSync, realpathSync, statSync} from 'node:fs';
@@ -54,6 +55,7 @@ export async function atomic(file,data){
 // Keep both the input and the result off the command line. DPAPI is shared with
 // the bundled standalone Node process which serves Codex even after the UI exits.
 export function dpapi(action, bytes) {
+  if(process.platform==='darwin')return macVault(action,bytes);
   if(!['Protect','Unprotect'].includes(action))throw Error('Windows 加密操作无效。');
   const script = `$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
@@ -103,7 +105,7 @@ export async function backupSettings(home){
   if(hash(await readFile(dest))!==hash(data)||hash(await readFile(source))!==hash(data))throw Error('设置文件已变化，已停止迁移。');
   return dest;
 }
-const isProgram=p=>{try{return typeof p==='string'&&isAbsolute(p)&&/\.exe$/i.test(p)&&statSync(p).isFile();}catch{return false;}};
+const isProgram=p=>{if(process.platform==='darwin')return macProgram(p);try{return typeof p==='string'&&isAbsolute(p)&&/\.exe$/i.test(p)&&statSync(p).isFile();}catch{return false;}};
 const replaceableTools=new Set(['ANDROID_HOME','JAVA_HOME','APPIUM_MCP_NODE_MODULES','HOSPITAL_IOS_GO_IOS',
   'HOSPITAL_IOS_INSPECTOR_PYTHON','QA_BROWSER_EXECUTABLE','MINIAPP_MINIUM_PYTHON','QA_WECHAT_DEVTOOLS_DIR','PRD_SPREADSHEET_PYTHON',
   'HOSPITAL_WHITEBOX_JAVA_HOME','HOSPITAL_WHITEBOX_MAVEN_HOME','HOSPITAL_WHITEBOX_JARS','HOSPITAL_BFF_PNPM_TARBALL']);
@@ -155,7 +157,7 @@ export function normalize(input, current = null) {
   for(const key of ['workspace','codex','hudPath']) {
     if(typeof o[key]!=='string' || (o[key] && (!isAbsolute(o[key])||/[\r\n\0]/.test(o[key])))) throw new Error('请选择有效的本机绝对路径。');
   }
-  for(const key of ['codex','hudPath']) if(o[key] && !isProgram(o[key])) throw new Error('找不到所选程序，请选择 .exe 文件。');
+  for(const key of ['codex','hudPath']) if(o[key] && !isProgram(o[key])) throw new Error('找不到所选程序，请选择本机可执行文件。');
   const values = {};
   const changed = current && (o.mode!==current.mode || o.mode==='existing' && relative(current.workspace,o.workspace)!=='');
   for (let [k, {type,label}] of spec) {
@@ -288,6 +290,7 @@ export function findBinary(name, ...options) {
   return [...options,...paths].find(isProgram) || '';
 }
 export function runtimePaths(rt,env=process.env) {
+  if(process.platform==='darwin')return macPaths(rt,env);
   const pick=(...paths)=>paths.filter(Boolean).find(existsSync)||'';
   const user=env.USERPROFILE||homedir(),local=env.LOCALAPPDATA||join(user,'AppData','Local');
   return {
@@ -305,7 +308,7 @@ export function runtimePaths(rt,env=process.env) {
   };
 }
 export function systemEnv(base=process.env){
-  const allowed = /^(?:path|systemroot|systemdrive|windir|temp|tmp|comspec|userprofile|homedrive|homepath|localappdata|appdata|programdata|pathext|programfiles(?:\(x86\))?|commonprogramfiles|programw6432|number_of_processors|processor_architecture|os|username|userdomain|computername|lang|codex_thread_id|codex_home|home|__pslockdownpolicy)$/i;
+  const allowed = /^(?:path|systemroot|systemdrive|windir|temp|tmp|comspec|userprofile|homedrive|homepath|localappdata|appdata|programdata|pathext|programfiles(?:\(x86\))?|commonprogramfiles|programw6432|number_of_processors|processor_architecture|os|username|userdomain|computername|lang|codex_thread_id|codex_home|home|tmpdir|user|logname|lc_all|__pslockdownpolicy)$/i;
   return Object.fromEntries(Object.entries(base).filter(([k])=>allowed.test(k)));
 }
 export function executionEnv(rt, config, base = process.env, kind = '') {
@@ -331,7 +334,12 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
   env.QA_BROWSER_EXECUTABLE='codex-desktop:';
   if(config.personalDir){
     env.PICO_DATA_DIR=config.personalDir;
-    const managedIde=join(config.personalDir,'本地数据','wechat',wechatVersion);
+    if(process.platform==='darwin'&&!config.values?.ANDROID_HOME){
+      const own=join(config.personalDir,'本地数据','android','sdk-37.0.3');
+      const ok=dir=>!!dir&&macProgram(join(dir,'platform-tools','adb'));
+      if(!ok(env.ANDROID_HOME)&&ok(own))env.ANDROID_HOME=own;
+    }
+    const managedIde=join(config.personalDir,'本地数据','wechat',wechatVersion,...(process.platform==='darwin'?['wechatwebdevtools.app','Contents','MacOS']:[]));
     if(!isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR)&&isPinnedIde(managedIde))env.QA_WECHAT_DEVTOOLS_DIR=managedIde;
     if(!kind||['agent','mcp','service'].includes(kind))env.PICO_LOGIN_MODULE=new URL('./web-login.mjs',import.meta.url).href;
     env.PICO_LOCAL_STORE=join(config.personalDir,'本地数据');
@@ -351,7 +359,7 @@ export function executionEnv(rt, config, base = process.env, kind = '') {
   }
   const apiRepo=join(env.QA_EXTERNAL_DIR||join(config.workspace,'work/external'),'gitlab-audit/healthhospital/hospital-interface-web');
   if(existsSync(join(apiRepo,'.git')))env.QA_PHARMACY_INTERFACE_DIR=apiRepo;
-  env.PATH=[dirname(p.node),p.pwsh&&dirname(p.pwsh),dirname(powershell),p.git && dirname(p.git),p.python && dirname(p.python),env.JAVA_HOME&&join(env.JAVA_HOME,'bin'),
+  env.PATH=[dirname(p.node),p.pwsh&&dirname(p.pwsh),process.platform==='win32'&&dirname(powershell),p.git && dirname(p.git),p.python && dirname(p.python),env.JAVA_HOME&&join(env.JAVA_HOME,'bin'),process.platform==='darwin'&&'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
     env.ANDROID_HOME&&join(env.ANDROID_HOME,'platform-tools'),base.PATH||base.Path].filter(Boolean).join(delimiter);
   return env;
 }

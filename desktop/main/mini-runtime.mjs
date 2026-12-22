@@ -1,12 +1,12 @@
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {join,relative,dirname,basename} from 'node:path';
-import {readFile} from 'node:fs/promises';
+import {readFile,realpath} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {systemEnv,atomic,hash} from './config.mjs';
 import {ps,listening} from './system.mjs';
-import {validIde} from './wechat-tools.mjs';
+import {validIde,managedWechat} from './wechat-tools.mjs';
 import {localFolder} from './materials.mjs';
 import {wechatVersion} from '../shared/local-tools.mjs';
 
@@ -58,7 +58,8 @@ export async function ideCommand(ide,args,signal){
   if(!validIde(ide))throw fail('微信开发者工具文件或版本不完整，请检查安装目录。','IDE');
   let result;
   try{
-    result=await execute(join(ide,'node.exe'),[join(ide,'cli.js'),...args,'--lang','zh'],
+    const mac=process.platform==='darwin';
+    result=await execute(join(ide,mac?'cli':'node.exe'),[...(mac?[]:[join(ide,'cli.js')]),...args,'--lang','zh'],
       {...opts(signal,args[0]==='auto'?90000:60000),cwd:ide});
   }catch(e){
     signal.throwIfAborted();
@@ -109,6 +110,21 @@ async function confirmLogin({ide,signal,progress,cli,sleep,waitLogin=false}){
 }
 export async function listenerOwner(ide,port,signal){
   if(!Number.isInteger(port)||port<1024||port>65535)return null;
+  if(process.platform==='darwin'){
+    if(!validIde(ide))return null;
+    const run=async(path,args)=>(await execute(path,args,opts(signal,4000))).stdout.trim();
+    try{
+      const ids=new Set((await run('/usr/sbin/lsof',['-nP','-iTCP:'+port,'-sTCP:LISTEN','-Fp']))
+        .split(/\r?\n/).filter(s=>/^p[1-9]\d*$/.test(s)));
+      if(ids.size!==1)return null;
+      const id=[...ids][0].slice(1);
+      const bin=await realpath(await run('/bin/ps',['-p',id,'-o','comm=']));
+      const app=await realpath(dirname(ide));
+      if(!bin.startsWith(app+'/')||!/^(?:wechatdevtools|wechatwebdevtools|WeChat DevTools|node|nwjs|微信开发者工具)$/i.test(basename(bin)))return null;
+      const born=Date.parse(await run('/bin/ps',['-p',id,'-o','lstart=']));
+      return Number.isFinite(born)?id+'-'+born:null;
+    }catch{signal?.throwIfAborted();return null;}
+  }
   const row=await ps("$p=Get-NetTCPConnection -State Listen -LocalPort "+port+
     " -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in @('127.0.0.1','0.0.0.0','::') } | Select-Object -ExpandProperty OwningProcess -Unique;"+
     "if(@($p).Count -eq 1){Get-Process -Id $p | Select-Object Id,Path,@{n='born';e={$_.StartTime.ToUniversalTime().Ticks.ToString()}} | ConvertTo-Json -Compress}",
@@ -356,7 +372,7 @@ export async function applyMiniSession({home,config,env,base=process.env}){
       row.signature!==hash(JSON.stringify([key,row.project,row.commit,row.ide,row.port]))||
       !Number.isInteger(row.port)||row.port<1024||row.port>65535||String(row.port)!==base[portKey(region)]||
       !validIde(row.ide))return false;
-    const managed=join(home,'本地数据','wechat',wechatVersion);
+    const managed=managedWechat(home);
     if(relative(env.QA_WECHAT_DEVTOOLS_DIR||'.',row.ide)&&relative(managed,row.ide))return false;
     await checkMiniSource(row.project,profile);
     Object.assign(env,{[name]:row.project,QA_WECHAT_DEVTOOLS_DIR:row.ide,[portKey(region)]:String(row.port),

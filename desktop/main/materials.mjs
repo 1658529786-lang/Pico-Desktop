@@ -33,7 +33,7 @@ export async function addMaterials(store,inputs){
   if(store.size+rows.length>100||held+rows.reduce((a,b)=>a+(b?.bytes?.length||0),0)>2*max)
     throw Error('待提交附件过多，请移除不再需要的附件。');
   for(const row of rows)store.set(row.id,row);
-  return rows.map(({id,name,size,kind})=>({id,name,size,kind}));
+  return rows.map(({id,name,size,kind})=>({id,name,size,kind,...(process.platform==='darwin'&&!!store.get(id)?.path&&suffixes.has(store.get(id).ext.slice(1))&&{preview:true})}));
 }
 export function selection(store,ids=[]){
   if(!Array.isArray(ids)||ids.length>12||new Set(ids).size!==ids.length)throw Error('一次最多提交 12 份不同的材料。');
@@ -62,10 +62,10 @@ function checkLinks(text){
   return links.length?documentLinks(text,{targetsOnly:true}):links;
 }
 async function officeDocument(rt,file,kind,signal){
-  const folder=join(rt,'..','office'),java=join(rt,'jdk/bin/java.exe');
+  const folder=join(rt,'..','office'),java=process.platform==='darwin'?join(runtimePaths(rt).java||'/usr','bin/java'):join(rt,'jdk/bin/java.exe');
   try{
     const {stdout}=await run(java,['-Xms16m','-Xmx384m','-Djava.awt.headless=true','-Dfile.encoding=UTF-8',
-      '-cp','.;*','PicoOffice',file,kind],{cwd:folder,windowsHide:true,signal,timeout:60000,maxBuffer:8*1024*1024,env:systemEnv()});
+      '-cp',process.platform==='darwin'?'.:*':'.;*','PicoOffice',file,kind],{cwd:folder,windowsHide:true,signal,timeout:60000,maxBuffer:8*1024*1024,env:systemEnv()});
     const frame=/\nPICO-OFFICE (\d+) (\d+)\r?\n/.exec(stdout);
     if(!frame||+frame[1]>20)throw Error();
     const stem=basename(file,extname(file));

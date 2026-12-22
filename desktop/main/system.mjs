@@ -3,10 +3,13 @@ import {promisify} from 'node:util';
 import {readdir,stat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join,dirname} from 'node:path';
+import {macProcesses} from './macos.mjs';
 import {cpus} from 'node:os';
 import {createConnection} from 'node:net';
 import {executionEnv,findBinary,powershell,runtimePaths} from './config.mjs';
 const exec=promisify(execFile);
+const mac=process.platform==='darwin';
+const nativePath=s=>mac?s.replace(/\.exe$/i,''):s;
 const utf8="[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';";
 const options={windowsHide:true,maxBuffer:1024*1024,encoding:'utf8',timeout:9500};
 export const ps = async(script,opts={})=>(await exec(powershell,['-NoLogo','-NonInteractive','-NoProfile','-Command',utf8+script],{...options,...opts})).stdout.trim();
@@ -66,7 +69,7 @@ export async function devices(rt,config,adbLauncher) {
   const check=async platform=>{
     if(!config.enabled.includes(platform))return;
     const android=platform==='android';
-    const bin=android?(env.ANDROID_HOME?join(env.ANDROID_HOME,'platform-tools','adb.exe'):findBinary('adb.exe')):env.HOSPITAL_IOS_GO_IOS;
+    const bin=android?(env.ANDROID_HOME?join(env.ANDROID_HOME,'platform-tools',nativePath('adb.exe')):findBinary(nativePath('adb.exe'))):env.HOSPITAL_IOS_GO_IOS;
     try {
       if(android&&await listening(5037)) {
         items.push(...parseAdb(await adbServerList()));return;
@@ -74,11 +77,11 @@ export async function devices(rt,config,adbLauncher) {
       if(!bin||!existsSync(bin))throw new Error('路径无效');
       // ADB can daemonize. Only when there is no existing server, ask for
       // a copy outside the versioned application directory to start it.
-      const client=android&&adbLauncher?await adbLauncher(bin):bin;
+      const client=android&&adbLauncher&&!mac?await adbLauncher(bin):bin;
       const {stdout}=await exec(client,android?['devices','-l']:['list'],{...options,cwd:dirname(client),timeout:5500});
       items.push(...(android?parseAdb(stdout):parseIos(stdout)));
     } catch {
-      issues.push({platform,text:android?'ADB 暂不可用，请检查 SDK 目录与 5037 端口。':'未连接 Apple USB 服务，请核对 Apple 设备驱动和信任状态。'});
+      issues.push({platform,text:android?'ADB 暂不可用，请检查 SDK 目录与 5037 端口。':mac?'未连接 iPhone，请检查 go-ios、USB 与设备信任状态。':'未连接 Apple USB 服务，请核对 Apple 设备驱动和信任状态。'});
     }
   };
   await Promise.all([check('android'),check('ios')]);
@@ -127,6 +130,7 @@ export class ProcessMonitor {
   constructor(){this.prior=new Map();this.snapshot={items:[],checkedAt:0};this.cores=cpus().length||1;}
   async read() {
     try {
+      if(mac)return this.snapshot=await macProcesses();
       const meta=JSON.parse(await ps(processQuery,{timeout:20000})),now=Date.now(),rows=meta.items;
       this.hostSid=meta.sid;
       const current=new Map();
@@ -144,38 +148,48 @@ export class ProcessMonitor {
   }
 }
 import {discoverWechat,isPinnedIde} from '../shared/local-tools.mjs';
+async function desktopInstalled(){
+  // The protocol handler identifies the desktop app without opening it.
+  // Browser access itself can only be checked inside the assigned chat.
+  if(!process.versions.electron)return false;
+  try{return !!(await import('electron')).app.getApplicationNameForProtocol('codex://');}
+  catch{return false;}
+}
+export async function reviewToolStatus(rt,config,needs){
+  const status={};
+  if(needs.includes('web'))status.web=await desktopInstalled();
+  if(needs.includes('mini')){
+    if(!config.values?.QA_WECHAT_DEVTOOLS_DIR)await discoverWechat();
+    status.mini=isPinnedIde(executionEnv(rt,config).QA_WECHAT_DEVTOOLS_DIR);
+  }
+  return status;
+}
 export async function detect(rt,config) {
   if(!config.values?.QA_WECHAT_DEVTOOLS_DIR)await discoverWechat();
   const p=runtimePaths(rt),env=executionEnv(rt,config);
   const local=process.env.LOCALAPPDATA||'';
   const codexBin=join(local,'OpenAI','Codex','bin');
-  const versions=await readdir(codexBin).catch(()=>[]);
+  const versions=mac?[]:await readdir(codexBin).catch(()=>[]);
   const clients=await Promise.all(versions.map(async v=>{
     const path=join(codexBin,v,'codex.exe');
     return {path,at:(await stat(path).catch(()=>null))?.mtimeMs||0};
   }));
-  const codex=config.codex||findBinary('codex.exe',...clients.sort((a,b)=>b.at-a.at).map(c=>c.path))||p.codex;
-  // The protocol handler identifies the desktop app without opening it.
-  // Browser access itself can only be checked inside the assigned chat.
-  let desktop=false;
-  if(process.versions.electron){
-    try{desktop=!!(await import('electron')).app.getApplicationNameForProtocol('codex://');}
-    catch{/* No registered desktop handler. */}
-  }
-  const has=(path,...parts)=>!!path&&existsSync(join(path,...parts));
+  const codex=config.codex||(!mac&&findBinary('codex.exe',...clients.sort((a,b)=>b.at-a.at).map(c=>c.path)))||p.codex;
+  const desktop=await desktopInstalled();
+  const has=(path,...parts)=>!!path&&existsSync(nativePath(join(path,...parts)));
   const rows=[
     ['node','Node.js 24 · SQLite',has(p.node),'CLI、原任务和服务队列'],
-    ['git','Git',has(p.git),'内置仓库客户端'],
+    ['git','Git',has(p.git),mac?'本机 Git':'内置仓库客户端'],
     ['agent','Pico HUD',true,'已内置 · 随工作台运行'],
     ['codex','Codex',has(codex),codex===p.codex?'随包 CLI · 首次运行需本人登录':'本机 CLI · 复用当前用户登录'],
     ['android','Android · ADB',has(env.ANDROID_HOME,'platform-tools/adb.exe'),'连接手机后开启 USB 调试'],
     ['android','Appium · UiAutomator2',has(env.APPIUM_MCP_NODE_MODULES,'appium-mcp/dist/index.js')&&has(env.JAVA_HOME,'bin/java.exe'),'原生自动化驱动与 Java'],
-    ['ios','iOS · go-ios',has(env.HOSPITAL_IOS_GO_IOS),'需 Apple USB 驱动和手机信任'],
+    ['ios','iOS · go-ios',has(env.HOSPITAL_IOS_GO_IOS),mac?'内置设备工具，首次连接需在手机上确认信任':'需 Apple USB 驱动和手机信任'],
     ['ios','Web Inspector',has(env.HOSPITAL_IOS_INSPECTOR_PYTHON),'真机还需开启 Web 检查器，原生操作需签名 WDA'],
     ['web','Codex 桌面端',desktop,'执行会话核对普通浏览器连接和原页'],
     ['mini','Minium · pytest',has(env.MINIAPP_MINIUM_PYTHON),'执行时核验脚本、版本与地域'],
     ['mini','微信开发者工具',isPinnedIde(env.QA_WECHAT_DEVTOOLS_DIR),'需登录指定版本 1.06.2504010，并打开已授权工程'],
-    ['data','PowerShell 7',has(p.pwsh),'项目脚本使用随包版本，遵循本机执行策略'],
+    ['data','PowerShell 7',has(p.pwsh),mac?'macOS 15 起使用内置版，早期系统读取本机 PowerShell 7':'项目脚本使用随包版本，遵循本机执行策略'],
     ['data','Python · Excel',has(env.PRD_SPREADSHEET_PYTHON),'XLSX、文本导入和报告'],
     ['data','DMS 只读适配器',has(env.QA_DMS_SCRIPT),'查询时需个人密钥和授权实例'],
     ['source','Vue · TypeScript · UnoCSS',has(rt,'frontend/node_modules/typescript/lib/typescript.js')&&has(rt,'frontend/node_modules/vue/package.json')&&has(rt,'frontend/node_modules/unocss/package.json'),'使用项目或随包依赖，执行时核对锁文件'],

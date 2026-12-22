@@ -149,7 +149,7 @@ export async function mountDeveloperImage(rt,program,serial){
   if(first.developer!==true||first.image!==false)throw Error('请解锁并检查开发者模式后重新检测。');
   // Use the same device selector as Web Inspector. Keep the Apple pairing
   // directory and system networking settings, never forward project secrets.
-  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(?:path|systemroot|systemdrive|windir|temp|tmp|comspec|userprofile|homedrive|homepath|localappdata|appdata|programdata|https_proxy|no_proxy)$/i.test(key)));
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(?:path|systemroot|systemdrive|windir|temp|tmp|comspec|userprofile|homedrive|homepath|localappdata|appdata|programdata|https_proxy|no_proxy|home|tmpdir|lang)$/i.test(key)));
   env.PYMOBILEDEVICE3_UDID=serial;env.PYTHONUTF8='1';
   const result=await exec(runtimePaths(rt).python,['-I','-B','-m','pymobiledevice3','mounter','auto-mount'],
     {...opts,env,timeout:180000}).catch(()=>null);
@@ -272,6 +272,7 @@ export class Hardware{
     }
   }
   async prepareTunnel(id,progress){
+    if(process.platform==='darwin')throw Error('Mac 使用项目的 Appium 设备隧道，请在本机核对 XCUITest 驱动与权限。');
     const current=()=>this.raw.get(id);
     const device=current();
     if(this.closed||this.opening||device?.platform!=='ios'||!device.online||!device.wda||device.busy||device.trustNeeded||
@@ -291,6 +292,7 @@ export class Hardware{
     }finally{this.opening=null;if(!this.closed)this.refresh(false);}
   }
   prepareApple(manual=false){
+    if(process.platform==='darwin')return;
     const service=this.usb.driver===true&&this.usb.service==='Stopped'&&!this.usb.disabled;
     if(this.closed||!this.usb.ios||(!service&&this.usb.driver!==false)||this.driver.state==='busy'||
       !manual&&this.driver.service===service&&Date.now()-this.driver.at<24*3600000)return;
@@ -324,12 +326,15 @@ export class Hardware{
     const old=await readJson(this.allow).catch(()=>null);
     return old?.version===1&&old.entries?old.entries:old?.device?{[old.device]:{digest:old.digest,path:old.path}}:{};
   }
-  async read(jobs=[],force=false){
+  async read(jobs=[],force=false,platforms){
     const c=this.config,at=Date.now();
+    const scope=platforms?c.enabled.filter(p=>platforms.includes(p)):c.enabled;
+    const requested=id=>scope.some(p=>id.startsWith(p+'-'));
     const extra=[];
-    if(force||!this.verifiedAt||at-this.verifiedAt>15*60*1000||!tools.every(name=>existsSync(join(this.rt,name)))){
-      this.verifiedAt=at;
-      for(const platform of ['android','ios'].filter(p=>c.enabled.includes(p))){
+    if(process.platform!=='darwin'&&((force&&(!platforms||scope.some(p=>this.invalid.has(p))))||!this.verifiedAt||at-this.verifiedAt>15*60*1000||
+        tools.some(name=>scope.includes(name.split('/')[0])&&!existsSync(join(this.rt,name))))){
+      if(!platforms)this.verifiedAt=at;
+      for(const platform of ['android','ios'].filter(p=>scope.includes(p))){
         try{
           const changed=await this.actions.ensureBinaries(this.rt,undefined,c.autoSetup,platform);
           if(changed.length)this.repaired=[...new Set([...this.repaired,...changed.map(n=>n.startsWith('ios/')?'go-ios':'ADB')])];
@@ -340,21 +345,21 @@ export class Hardware{
     const env=executionEnv(this.rt,c);
     for(const platform of this.invalid)extra.push({platform:'repair-'+platform,text:(platform==='ios'?'go-ios':'ADB')+
       (c.autoSetup?' 校验或自动修复未完成，请使用安装包修复应用。':' 不可用，可在偏好设置中启用自动准备设备环境。')});
-    const selected={...c,enabled:c.enabled.filter(p=>!this.invalid.has(p))};
-    const [found,locks,iosGate]=await Promise.all([this.actions.devices(this.rt,selected,
-      bin=>adbServerBinary(this.home,this.rt,bin)),readLocks(c.workspace),
-      lstat(join(c.workspace,'outputs','runs','ios.lock')).then(st=>st.isFile(),()=>false)]);
-    const probes=force||!this.probed||at-this.probed>40000;
-    if(probes&&(c.enabled.includes('ios')||c.enabled.includes('android'))){
-      this.probed=at;
-      this.usb=await this.actions.probeUsb().catch(()=>({}));
-    }
+    const selected={...c,enabled:scope.filter(p=>!this.invalid.has(p))};
+    // The Windows USB / driver query is global. Keep it on the regular
+    // inventory, plug changes and strict checks, off the task preview path.
+    const probes=process.platform!=='darwin'&&!platforms&&(force||!this.probed||at-this.probed>40000);
+    const [found,usb]=await Promise.all([
+      this.actions.devices(this.rt,selected,bin=>process.platform==='darwin'?bin:adbServerBinary(this.home,this.rt,bin)),
+      probes&&(scope.includes('ios')||scope.includes('android'))?this.actions.probeUsb().catch(()=>({})):null
+    ]);
+    if(usb){this.probed=at;this.usb=usb;}
     if(this.closed)return;
     const connected=new Set();
     const items=found.items;
     for(const platform of ['ios','android']){
       if(!selected.enabled.includes(platform)||!this.usb[platform]||items.some(r=>r.platform===platform&&!r.simulated))continue;
-      if(platform==='ios'&&c.autoSetup&&(this.usb.driver===false||this.usb.service==='Stopped')
+      if(!platforms&&platform==='ios'&&c.autoSetup&&(this.usb.driver===false||this.usb.service==='Stopped')
         &&(this.usb.driver||!await listening(27015)))this.prepareApple();
       const resolved=this.driver.state!=='busy'&&this.usb.driver&&this.usb.service==='Running';
       items.push(fallbackDevice(platform,this.usb,resolved?{}:this.driver));
@@ -369,13 +374,12 @@ export class Hardware{
         d.gated=await lstat(deviceGate(d.serial)).then(()=>true,()=>false);
         const cached=this.details.get(id);
         if(!d.gated&&(force||!cached||at-cached.at>(cached.detail.externalBusy?6000:cached.detail.hint?15000:60000))){
-          const detail=await this.actions.androidDetail(env.ANDROID_HOME&&join(env.ANDROID_HOME,'platform-tools','adb.exe'),d.serial);
+          const detail=await this.actions.androidDetail(env.ANDROID_HOME&&join(env.ANDROID_HOME,'platform-tools',process.platform==='darwin'?'adb':'adb.exe'),d.serial);
           this.details.set(id,{at,detail});
         }
         Object.assign(d,this.details.get(id)?.detail||{});
         if(d.externalBusy)d.gated=true;
       }else{
-        if(iosGate&&(d.selected||items.filter(x=>x.platform==='ios'&&x.online).length===1))d.gated=true;
         const cached=this.details.get(id);
         if(!this.work.has(id)&&(force||!cached||at-cached.at>(cached.detail.hint?15000:120000))){
           const detail=await this.actions.iosDetail(env.HOSPITAL_IOS_GO_IOS,d.serial);
@@ -399,19 +403,27 @@ export class Hardware{
         }
       }
     }));
-    for(const id of this.details.keys())if(!connected.has(id)){this.details.delete(id);this.missing.delete(id);}
-    for(const id of this.imageFailures.keys())if(!connected.has(id))this.imageFailures.delete(id);
-    const all=await this.history.merge(items,c.enabled,at);
-    this.raw=new Map(all.filter(d=>d.serial).map(d=>[d.id,d]));
-    applyBusy(all,locks,jobs);
-    if(c.autoSetup&&!this.closed&&![...this.work.values()].includes('image')){
+    for(const id of this.details.keys())if(requested(id)&&!connected.has(id)){this.details.delete(id);this.missing.delete(id);}
+    for(const id of this.imageFailures.keys())if(requested(id)&&!connected.has(id))this.imageFailures.delete(id);
+    const all=await this.history.merge(items,scope,at);
+    // Read leases after slow device metadata queries. A scoped refresh must
+    // never mark the other platform offline or drop its serial binding.
+    const [locks,iosGate]=await Promise.all([readLocks(c.workspace),scope.includes('ios')&&
+      lstat(join(c.workspace,'outputs','runs','ios.lock')).then(st=>st.isFile(),()=>false)]);
+    if(this.closed)return;
+    const ios=all.filter(d=>d.platform==='ios'&&d.online);
+    if(iosGate)for(const d of ios)if(d.selected||ios.length===1)d.gated=true;
+    const keep=platforms?[...this.raw].filter(([id])=>!requested(id)):[];
+    this.raw=new Map([...keep,...all.filter(d=>d.serial).map(d=>[d.id,d])]);
+    applyBusy(all,locks,typeof jobs==='function'?jobs():jobs);
+    if(!platforms&&c.autoSetup&&!this.closed&&![...this.work.values()].includes('image')){
       const d=all.find(d=>needsImage(d)&&!d.busy&&!this.imageFailures.has(d.id));
       if(d){
         this.prepareImage(d.id).catch(()=>{});
         d.repairing=true;d.busy=true;d.hint=d.busyLabel='正在准备开发者镜像…';
       }
     }
-    if(c.autoSetup&&all.some(d=>d.wda===false&&!d.busy&&d.online&&!this.missing.has(d.id))){
+    if(!platforms&&c.autoSetup&&all.some(d=>d.wda===false&&!d.busy&&d.online&&!this.missing.has(d.id))){
       const entries=await this.approvals();
       const row=all.find(d=>entries[d.id]?.digest&&d.wda===false&&!d.busy&&d.online&&!this.missing.has(d.id));
       if(row){

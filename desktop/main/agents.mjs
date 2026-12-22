@@ -1,6 +1,8 @@
 import {basename,relative} from 'node:path';
 import {scrub} from './config.mjs';
-import {LocalHud} from './hud-local.mjs';
+import {LocalHud,localPicoChats,sameHudWorkspace} from './hud-local.mjs';
+import {projectChats} from './codex-chats.mjs';
+import {desktopDisplayThread} from './desktop-link.mjs';
 import {localToolsEndpoint,readLocalTools} from './hud-channel.mjs';
 
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -53,6 +55,29 @@ export function snapshotView(s) {
     messages:!!s.settings?.agentMessages, total:num(s.totals?.total)};
 }
 
+// Use verified Pico task/thread records, not matching chat titles. The local
+// provider and optional desktop provider have different navigation IDs.
+export function associateSessions(view,raw,{chats=[],relay,workspace}={}){
+  if(!workspace)return view;
+  const owners=new Map();
+  for(const chat of chats){
+    if(!UUID.test(chat?.threadId)||!/^chat-prd-[0-9a-f]{64}$/.test(chat.taskId))continue;
+    const id=chat.threadId.toLowerCase();
+    if(owners.has(id)&&owners.get(id)!==chat.taskId)owners.set(id,null);
+    else owners.set(id,chat.taskId);
+  }
+  for(const [index,s] of view.sessions.entries()){
+    const item=raw[index];
+    if(s.source!=='codex'||!sameHudWorkspace(item?.cwd,workspace))continue;
+    s.displayProject=true;
+    const id=(linkFor(item)||'').slice('codex://threads/'.length).toLowerCase();
+    if(!UUID.test(id))continue;
+    if(id===relay?.toLowerCase())s.picoRelay=true;
+    else if(owners.get(id))s.picoTaskId=owners.get(id);
+  }
+  return view;
+}
+
 // Use an existing, authorized provider when available. Never start a helper
 // or install a plugin. Local indexes work on their own on a clean install.
 export class AgentHud {
@@ -82,7 +107,8 @@ export class AgentHud {
         if(name==='list_sessions')return {sessions:data.sessions.map(s=>({...s,direct:false}))};
         const {config}=this.context(),hidden=config?.hud?.hiddenSources||[];
         const shown=s=>!hidden.includes(s.source)&&(!config?.hud?.projectOnly||
-          typeof s.cwd==='string'&&s.cwd&&config?.workspace&&!relative(s.cwd,config.workspace));
+          (name==='hud_snapshot'?sameHudWorkspace(s.cwd,config?.workspace):
+            typeof s.cwd==='string'&&s.cwd&&config?.workspace&&!relative(s.cwd,config.workspace)));
         if(name==='hud_snapshot')return {...data,sessions:data.sessions.filter(shown),quotas:rows(data.quotas).filter(q=>!hidden.includes(q.vendor))};
         if(name==='hud_sessions')return {...data,items:data.items.filter(shown)};
         return data;
@@ -100,7 +126,17 @@ export class AgentHud {
       const s=await this.call('hud_snapshot');
       this.remember(s.sessions);
       this.revision=s.statisticsRevision;
-      return snapshotView(s);
+      const view=snapshotView(s);
+      const {config,tasks=[],home}=this.context();
+      if(!config?.workspace||!view.sessions.some(r=>r.source==='codex'))return view;
+      const current=rows(s.sessions);
+      const displayThreads=new Set(current.filter(r=>r.source==='codex')
+        .map(r=>(linkFor(r)||'').slice('codex://threads/'.length).toLowerCase()).filter(id=>UUID.test(id)));
+      if(!displayThreads.size)return view;
+      const [chats,relay]=await Promise.all([
+        s[localPicoChats]??projectChats(config,tasks.slice(0,160),{displayThreads}).catch(()=>[]),
+        desktopDisplayThread({home,cwd:config.workspace})]);
+      return associateSessions(view,current,{chats,relay,workspace:config.workspace});
     }catch{return {...snapshotView({indexing:{complete:true}}),online:false,reason:'index',message:'本机会话索引暂不可读，请稍后刷新。'};}
   }
   async stats(range='24h',provider='',force=false) {

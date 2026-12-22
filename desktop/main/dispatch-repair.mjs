@@ -20,16 +20,35 @@ const same=(row,key)=>row?.taskId===key.taskId&&row.dispatchId===key.dispatchId&
 const digest=v=>hash(JSON.stringify(v));
 // Never use model-supplied paths or a row from a different lead. Recheck the
 // packet binding even on an old project which has no compatibility fields.
-export async function repairPacket(options,taskId,row,lead,queued=false){
+const uuid=id=>typeof id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
+// A missing legacy lead may be corroborated only for an unclaimed Web
+// dispatch in this live run. A conflicting or null lead is never overridden.
+// This proof allows a connection probe only, never a claim or a replay.
+async function originalQueuedWeb(options,key,lead,state,packet,row,proof){
+  if(!proof||!same(proof,key)||!uuid(lead)||proof.lead!==lead||!uuid(proof.worker)||lead===proof.worker||
+    Object.hasOwn(state,'leadChatId')||proof.digest!==state.packetDigest||state.chatId||state.activeRun||
+    state.result||row.chatId||!['queued','waiting_resource'].includes(state.state)||row.status!=='queued'||
+    !['operations-web','patient-h5'].includes(row.scenario)||!['qa','stage'].includes(packet.scope?.environment)||
+    !Array.isArray(packet.requiredResources)||packet.requiredResources.filter(r=>/^browser:/.test(r)).length!==1||
+    !isDeepStrictEqual(packet.requiredResources,state.requiredResources))return false;
+  const root=join(options.cwd,'outputs','tasks',key.taskId),read=id=>json(join(root,'pico-chats',id+'.json'));
+  const [section,main,worker]=await Promise.all([json(join(root,'pico-section.json')),read(lead),read(proof.worker)]);
+  return section.version===1&&section.taskId===key.taskId&&uuid(section.sectionId)&&section.lead===lead&&
+    main.version===1&&main.taskId===key.taskId&&main.threadId===lead&&main.role==='lead'&&
+    worker.version===1&&same(worker,key)&&worker.role==='worker'&&worker.desktopWeb===true&&
+    worker.threadId===proof.worker&&worker.state==='error';
+}
+export async function repairPacket(options,taskId,row,lead,queued=false,proof){
   if(!/^chat-prd-[a-f0-9]{64}$/.test(taskId)||!/^prd-[a-f0-9]{24}$/.test(row?.dispatchId)||
      !Number.isSafeInteger(row.attempt)||row.attempt<1||!lead||!row.current||row.canceled||row.stopped)return;
   const key={taskId,dispatchId:row.dispatchId,attempt:row.attempt};
   const base=join(options.cwd,'outputs','tasks',taskId,'dispatches',key.dispatchId,'attempt-'+key.attempt);
   try{
     const [state,packet]=await Promise.all(['state.json','context-packet.json'].map(file=>json(join(base,file))));
-    if(!same(state,key)||!same(packet,key)||state.leadChatId!==lead||state.packetDigest!==digest(packet)||
+    if(!same(state,key)||!same(packet,key)||state.packetDigest!==digest(packet)||
        state.activeRun||state.result?.stopped||state.result?.canceled||packet.scope?.scenario!==row.scenario||
        packet.checks?.length!==1||packet.checks[0].criterionId!==row.criterionId)return;
+    if(state.leadChatId!==lead&&(!queued||!await originalQueuedWeb(options,key,lead,state,packet,row,proof)))return;
     if(queued)return !state.chatId&&!row.chatId&&['queued','waiting_resource'].includes(state.state)?packet:undefined;
     if(state.state!=='completed'||!row.chatId||state.chatId!==row.chatId||state.result?.receiptDigest!==row.receiptDigest||
        state.result.status!==row.status||state.result.summary!==row.summary)return;
@@ -45,12 +64,11 @@ export async function repairPacket(options,taskId,row,lead,queued=false){
 }
 export const problemInstructions=[
   '遇到环境或工具故障时，先停止本单操作并按项目规则回传本轮受阻回执，释放占用。只排查自己的失败步骤，不改公共设置、不替其他单重装工具。写清终端、失败阶段、现象、已试方法、是否改变页面或业务、证据和恢复条件。',
-  '确定在任何业务操作之前受阻，摘要用 PICO_ENV 故障码 PRE_ACTION 开头；确定仅作只读观察则用 PICO_ENV 故障码 READ_ONLY。故障码只选 WEB_EXTENSION、WEB_PAGE、WEB_SESSION、MINI_RUNTIME、MINI_ACCESS、ANDROID_LINK、ANDROID_VIEW、IOS_LINK、IOS_VIEW。样本不足、业务失败、真实权限或部署缺口不得标成兼容故障。下载、支付、写入或提交结果不明，先核对原记录，不重做。',
+  '确定在任何业务操作之前受阻，摘要用 PICO_ENV 故障码 PRE_ACTION 开头；确定仅作只读观察则用 PICO_ENV 故障码 READ_ONLY。故障码只选 WEB_EXTENSION、WEB_PAGE、WEB_SESSION、MINI_RUNTIME、MINI_ACCESS、ANDROID_LINK、ANDROID_VIEW、IOS_LINK、IOS_VIEW。样本不足、业务失败、只缺截图归档、真实权限或部署缺口不得标成兼容故障。下载、支付、写入或提交结果不明，先核对原记录，不重做。',
   '本次已授权 Codex 自动处理本轮测试小程序的原生权限（含使用期间定位）及已核实来源的微信开发者工具项目“信任并运行”。使用当前模拟器原生授权接口并读回授权结果。真机仅处理当前确认测试应用正在请求的对应原生权限，核对设备、前台应用、弹窗类型和允许按钮。不要用通用确认或授予所有系统权限。扫码、短信、人脸、设备配对、新协议、支付与对外发送不在此授权内。'
 ].join('\n');
 
 const manualDetail={
-  REBIND_EXTENSION:['请连接常用浏览器的 Codex 扩展','在这台电脑已使用的普通 Chrome 或 Edge 中启用并连接 Codex 扩展。保留原标签，连接后从原任务继续。'],
   LOGIN:['请在微信开发者工具扫码登录','在微信开发者工具完成微信扫码登录。保留工程，回到原任务继续，无需再确认工程信任。'],
   TRUST_PHONE:['请解锁并连接测试手机','请在本轮选中的测试手机上解锁并完成电脑配对或 USB 调试确认，再从原任务继续。'],
   SITE_VERIFY:['请在原浏览器完成本人验证','在原浏览器的目标站点完成页面要求的身份验证。保留原标签，返回原任务继续。']
@@ -64,10 +82,10 @@ function selected(options,component){
 }
 // A local recovery can clear only the shared prerequisite. It cannot issue
 // a worker claim, produce business evidence or promote a result to PASS.
-export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
+export function dispatchRepair({options,id,leadTurn,leadId,terminal,call,webBinding}){
   const api=options.compatibility;
   const retries=new Map(),handled=new Set(),pending=new Map(),claimed=new Map(),direct=new Set(),started=new Set();
-  const packetFor=api?.packet||repairPacket;
+  const packetFor=api?.packet||((opt,task,row,lead,queued)=>repairPacket(opt,task,row,lead,queued,queued?webBinding?.(row):undefined));
   const ticket=r=>id+'/'+r.dispatchId+'/'+r.attempt;
   const ledger=async use=>{
     const db=await incidentStore(options.home);
@@ -121,7 +139,7 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
     const facts=issue.phase==='claim'?'领取前确认本会话的普通扩展连接失败。':
       scrub([row.operation,row.actual].filter(Boolean).join(' · '),options.config)
         .replace(/(?:https?:\/\/|[A-Z]:[\\/]|\\\\)\S+/gi,'[位置]').replace(/[\r\n]/g,' ').slice(0,380);
-    const resuming=options.resuming&&!options.recovery&&!started.has(issue.ticket);
+    const resuming=(issue.kind==='WEB_EXTENSION'||options.resuming&&!options.recovery)&&!started.has(issue.ticket);
     started.add(issue.ticket);
     const receipt=await (api.coordinate||repairIssue)(options,{...issue,continuous:true,resuming,followCurrent:true},
       round=>recoveryStep({options,issue,row,id,leadTurn,current,probe,facts,terminal},round));
@@ -139,6 +157,7 @@ export function dispatchRepair({options,id,leadTurn,leadId,terminal,call}){
     if(!packet)return false; // pre-protocol projects can only park the original, unclaimed thread
     if(packet.scope?.environment!==plan.scope?.environment||packet.scope?.subject!==plan.scope?.subject)throw waiting();
     const result=await resolve({...claimIssue(id,row),failedEpoch:claimed.get(ticket(row))},row,packet,plan);
+    if(result.state==='manual'&&result.method==='REBIND_EXTENSION')return {again:true,wait:10000};
     if(result.again&&result.method==='NO_LINK'&&!direct.has(ticket(row))&&!result.joined){
       // The original worker also has a direct, regular desktop extension
       // check. This fallback is not proof and grants no right to claim.

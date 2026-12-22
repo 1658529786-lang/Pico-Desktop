@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {readFile,lstat,realpath} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ps,listening} from './system.mjs';
-import {hash,inside} from './config.mjs';
+import {hash,inside,runtimePaths} from './config.mjs';
 
 const x='node_modules/appium-xcuitest-driver/',tap=x+'node_modules/appium-ios-tuntap/';
 const program=x+'scripts/tunnel-creation.mjs';
@@ -19,7 +19,9 @@ const valid=s=>typeof s==='string'&&/^(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})$
 const portOk=v=>Number.isInteger(v)&&v>0&&v<=65535;
 export async function registryPort(rt){
   // Match work/ios-native-touch.mjs, including installations that override 43000.
-  const u=pathToFileURL(join(rt,'node_modules/@appium/strongbox/build/lib/index.js')).href;
+  const modules=process.platform==='darwin'?runtimePaths(rt).modules:join(rt,'node_modules');
+  if(!modules)throw Error('请配置 Appium 模块目录。');
+  const u=pathToFileURL(join(modules,'@appium/strongbox/build/lib/index.js')).href;
   const {strongbox,BaseItem}=await import(u);
   const n=Number(await new BaseItem('tunnelRegistryPort',strongbox('appium-xcuitest-driver')).read());
   return portOk(n)?n:43000;
@@ -57,7 +59,7 @@ export async function tunnelProbe(rt,elevated){
     port=await registryPort(rt);
     if(await listening(port,350))tunnels=await getRegistry(port);
   }catch{return ()=>({tunnel:'unknown'});}
-  return serial=>({tunnel:checkRegistry(tunnels,serial,elevated),port});
+  return serial=>({tunnel:checkRegistry(tunnels,serial,process.platform==='darwin'||elevated),port});
 }
 export const tunnelLabels={
   ready:'隧道已连接',onDemand:'执行时自动连接',approval:'待授权',pending:'等待设备服务',occupied:'端口被占用',unknown:'待核对',opening:'正在准备…'

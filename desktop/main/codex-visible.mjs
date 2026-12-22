@@ -6,7 +6,7 @@ import {connectCodex} from './codex-client.mjs';
 import {atomic,inside,scrub} from './config.mjs';
 import {localFolder} from './materials.mjs';
 import {projectChats} from './codex-chats.mjs';
-import {desktopDispatch,desktopTurn,readDesktopDispatch} from './desktop-web.mjs';
+import {desktopDispatch,desktopTurn,readDesktopDispatch,browserCheck} from './desktop-web.mjs';
 import {desktopPage,pageToolSpec,hasDesktopLink,runExistingPage} from './desktop-link.mjs';
 
 const uuid=id=>typeof id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
@@ -175,6 +175,7 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
   }
   async function invoke(options){
     const {signal,prompt,images=[],progress,readOnly=false,resume,chatRole,chatLabel,routine}=options;
+    const effort=options.briefWeb===true&&routine&&!readOnly?'low':'medium';
     if(typeof checkThread!=='function'||!same(options.cwd,cwd))throw mismatch();
     const role=readOnly?'prep':chatRole;
     if(!['lead','worker','prep'].includes(role)||!taskId&&role!=='prep'||resume&&role!=='lead')throw mismatch();
@@ -212,6 +213,8 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
         verifyThread(loaded?.thread,id,cwd,tag,group.sectionId);
       }else{
         const start={...scope,ephemeral:false,threadSource:tag};
+        if(role==='lead'&&!readOnly&&(options.caseLookup||options.caseDesign))
+          start.dynamicTools=[options.caseLookup?.spec,options.caseDesign?.spec].filter(Boolean);
         if(linked)start.dynamicTools=[pageToolSpec];
         if(readOnly&&options.reader)start.dynamicTools=[options.reader.spec];
         const started=await call('thread/start',start);
@@ -250,7 +253,7 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
         if(role==='worker'&&options.workerKey?.taskId===taskId){
           const key=options.workerKey;
           try{
-            await completeReceipt({rpc,id,key,inspect:()=>readDesktopDispatch(cwd,key,{activity:true}),options});
+            await completeReceipt({rpc,id,key,inspect:()=>readDesktopDispatch(cwd,key,{activity:true,owner:id,recordClaim:options.recordClaim}),options});
           }catch{signal.throwIfAborted();} // Project verification still decides the outcome.
         }
         return result;
@@ -259,8 +262,8 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
         await options.onWatch?.({...options.workerKey,chatId:id});
       if(desktopKey){
         const binding={...desktopKey,chatId:id};
-        const inspect=()=>readDesktopDispatch(cwd,desktopKey);
-        const startWorker=async previous=>{
+        const inspect=()=>readDesktopDispatch(cwd,desktopKey,{owner:id,recordClaim:options.recordClaim});
+        const startWorker=async(previous,retry=false)=>{
           // Use this same visible project thread and Codex's own extension
           // tools. No profile, credentials or parent access handles are copied.
           await rpc.close();
@@ -283,16 +286,24 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
           if(loaded.thread.status?.type==='active')throw mismatch();
           await clear();
           options.checkpoint?.();signal.throwIfAborted();
-          const run=items=>rpc.run({threadId:id,input:items,...(routine?{effort:'medium'}:{})});
+          // Rebind proof to this exact worker only after the queue and thread
+          // fences. A document read never permits pre-claim page access.
+          const warm=page&&await page.prepare(signal);
+          const initial=warm?[{type:'text',text:prompt.replace(browserCheck,
+            '本轮已由 Pico 在当前执行会话核实 pico_desktop_tab 通道为 connected，复用本轮有效回执，不再 connect、列举浏览器或做设备自检。领取和资源核对仍须完成。领取后的第一条页面请求直接核对本单业务目标；页面通道故障才诊断。')
+            .replace('本轮先查桌面浏览器通道，再接单。','本轮桌面浏览器通道已核实。')},...input.slice(1)]:[...input];
+          if(retry)initial.unshift({type:'text',text:'已由 Pico 重新核验原单尚未领取。只使用下方生成的 worker-dispatch claim --pico-key= 参数原样调用一次，不使用 PowerShell 管道或转译，不改变原任务、派单、轮次或权限。未成功时只返回 PICO_CLAIM_REQUIRED。'});
+          const run=items=>rpc.run({threadId:id,input:items,...(routine?{effort}:{})});
           return withReceipt(()=>existing&&page?
-            runExistingPage({run,input,page,signal,inspect,threadId:id,checkpoint:options.checkpoint}):run(input));
+            runExistingPage({run,input:initial,page,warm,signal,inspect,threadId:id,checkpoint:options.checkpoint}):run(initial));
         };
         return await desktopDispatch({call:(...args)=>rpc.call(...args),threadId:id,input,signal,progress,
+          linked,startTiming:options.startTiming,mark:options.mark,pausing:options.pausing,
           recoverReceipt:()=>recoverReceipt(options,desktopKey,id),
           checkpoint:options.checkpoint,inspect,startWorker,parkOnly:options.parkOnly,
           onQueued:()=>options.onWatch?.({...binding,desktop:true})});
       }
-      const result=await withReceipt(()=>rpc.run({threadId:id,input,...(routine||readOnly?{effort:'medium'}:{})}));
+      const result=await withReceipt(()=>rpc.run({threadId:id,input,...(routine||readOnly?{effort}:{})}));
       if(early)early.state='finished';
       return result;
     }finally{
@@ -320,7 +331,7 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
       const row=await read(rpc.call,id);
       verify(row);
       if(row.status?.type!=='notLoaded')return false;
-      return await completeReceipt({id,key,rpc,options,inspect:()=>readDesktopDispatch(cwd,key,{activity:true}),
+      return await completeReceipt({id,key,rpc,options,inspect:()=>readDesktopDispatch(cwd,key,{activity:true,owner:id,recordClaim:options.recordClaim}),
         reconnect:async()=>{
           options.signal.throwIfAborted();
           const current=await read(rpc.call,id);

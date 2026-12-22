@@ -16,7 +16,7 @@ export function codexEnvironment(rt,config,bin,base=process.env){
   const env=systemEnv(base),project=executionEnv(rt,config,base);
   for(const key of Object.keys(env))if(/^(?:path|codex_thread_id)$/i.test(key))delete env[key];
   const rg=join(dirname(bin),'../codex-path');
-  env.PATH=[dirname(bin),existsSync(join(rg,'rg.exe'))&&rg,project.PATH].filter(Boolean).join(delimiter);
+  env.PATH=[dirname(bin),existsSync(join(rg,process.platform==='darwin'?'rg':'rg.exe'))&&rg,project.PATH].filter(Boolean).join(delimiter);
   return {...env,PICO_RUNTIME_DIR:rt,PICO_WORKSPACE:config.workspace,NO_COLOR:'1',
     PICO_BROWSER_MODE:project.PICO_BROWSER_MODE,QA_BROWSER_EXECUTABLE:project.QA_BROWSER_EXECUTABLE};
 }
@@ -47,7 +47,7 @@ export function explainCodex(message){
   return new NeedsInput('Codex 未正常完成。可核对账户、网络和项目接入后继续，已登记的任务会保留。','retry');
 }
 export async function ensureLogin({bin,env,cwd,signal,progress}){
-  if(!bin||!existsSync(bin))throw new NeedsInput('无法找到 Codex CLI，请修复 Pico 安装或选择 codex.exe。','version');
+  if(!bin||!existsSync(bin))throw new NeedsInput('无法找到 Codex CLI，请修复 Pico 安装或选择 Codex CLI。','version');
   async function status(){
     try{
       await exec(bin,['login','status'],{env,cwd,windowsHide:true,timeout:20000,maxBuffer:256*1024,signal});

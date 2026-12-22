@@ -29,6 +29,7 @@ export function SoftwareUpdates({dirty}){
   const {state,act,go}=useApp();
   const u=state.updates;
   const [local,wait]=useState('');
+  const mac=state.platform==='darwin';
   const ready=u.state==='ready',paused=u.state==='paused',sizing=u.state==='sizing';
   const loading=u.state==='downloading'||sizing,locked=u.busy||!!local;
   const labels={
@@ -51,7 +52,7 @@ export function SoftwareUpdates({dirty}){
         <AppLogo size={44}/>
         <div className="grow">
           <strong role="status">{labels[u.state]}</strong>
-          <p>当前版本 {u.version} <span>·</span> Windows x64</p>
+          <p>当前版本 {u.version} <span>·</span> {mac?'macOS '+(state.architecture==='arm64'?'Apple 芯片':'Intel'):'Windows x64'}</p>
         </div>
         {loading?<Btn small icon={Pause} busy={local==='pause'} onClick={()=>launch('pause')}>暂停</Btn>:
           ready?<Btn primary icon={RotateCw} busy={!!u.preparing||local==='install'} disabled={locked||!!blocked} onClick={()=>launch('install')}>重启更新</Btn>:
@@ -60,12 +61,13 @@ export function SoftwareUpdates({dirty}){
       {(loading||paused||u.state==='verifying'||resume)&&<div className="download-range" role="progressbar" aria-label={sizing?'文件比对':'下载进度'} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
         <Bar value={percent} size={5} color={loading||u.state==='verifying'?'mint':'amber'} indeterminate={u.state==='verifying'||sizing&&!u.count}/>
         <div className="row sub"><span>{sizing?(u.count?u.scanned.toLocaleString()+' / '+u.count.toLocaleString()+' 个文件':'正在读取索引'):formatSize(u.received)+' / '+formatSize(u.size)}</span><div className="spacer"/>{(!sizing||!!u.count)&&percent+'%'}</div></div>}
+      {mac&&u.reusedBytes>0&&<div className="release-stamp"><span className="row"><PackageCheck size={14}/>复用本机安装包 {formatSize(u.reusedBytes)}</span></div>}
       {known&&<div className="release-stamp"><span className="row"><PackageCheck size={14}/>变更 {u.changed} 个文件 · 复用 {u.reused.toLocaleString()} 个文件</span>
         <span className="spacer"/><span>增量 {formatSize(u.size)}{u.size<u.fullSize?' · 节省 '+formatSize(u.fullSize-u.size):''}</span></div>}
       <div className="release-stamp">
         {ready?<span className="row mint"><ShieldCheck size={14}/>签名与更新内容校验通过</span>:
          u.state==='current'?<span className="row mint"><CheckCircle2 size={14}/>检查完成</span>:
-         <span className="row"><CloudDownload size={14}/>正式版 · 增量更新</span>}
+         <span className="row"><CloudDownload size={14}/>{mac?'Mac 版 · 签名更新':'正式版 · 增量更新'}</span>}
         <span className="spacer"/>{ready?<button className="link" disabled={locked} onClick={()=>act('updates.check')}>重新检查</button>:u.lastChecked>0&&<span>上次检查 {fmtTime(u.lastChecked,true)}</span>}
       </div>
     </div>
@@ -86,6 +88,6 @@ export function SoftwareUpdates({dirty}){
         <Toggle value={u.auto} title="自动检查并下载" disabled={locked} onChange={auto=>launch('configure',{auto})}/>
       </div>
     </div>
-    <div className="helper"><ShieldCheck size={15}/>通过 GitHub 公开发布，无需登录。团队用例与知识库单独从私有 GitLab 同步。</div>
+    <div className="helper"><ShieldCheck size={15}/>{mac?'更新清单按芯片架构分别校验。安装前由 macOS 核对应用签名，工作区、设置和报告均保留。':'通过 GitHub 公开发布，无需登录。团队用例与知识库单独从私有 GitLab 同步。'}</div>
   </div>;
 }

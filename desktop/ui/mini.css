@@ -4,7 +4,13 @@
 .island{height:100%;width:100%;display:flex;flex-direction:column;user-select:none}
 .island.opened{border-radius:24px;background:linear-gradient(162deg,#1b1e21 0,#121316 45%,#151619)}
 .island.bottom{flex-direction:column-reverse}
-.island-trigger{width:100%;padding:0;display:block;flex:none;touch-action:none;cursor:pointer}
+.island-header{display:flex;flex:none;align-items:stretch;width:100%}
+.island-trigger{min-width:0;padding:0;display:block;flex:1;touch-action:none;cursor:pointer}
+.island-header .island-trigger .island-cap{padding-right:0}
+.island-toggle{display:grid;place-items:center;flex:0 0 40px;padding:0 3px 0 0;color:#b8bac2;cursor:pointer}
+.island-header.slim .island-toggle{flex-basis:30px}
+.island-toggle:hover,.island-toggle:focus-visible{color:white;background:#ffffff12}
+.island-toggle:focus-visible{outline:2px solid #80dfc2;outline-offset:-3px;border-radius:12px}
 .island-trigger:active{cursor:grabbing}
 .island-cap{display:flex;align-items:center;gap:11px;height:40px;padding:0 15px 0 10px;font-size:13px;letter-spacing:.1px;font-weight:500}
 .island-cap.slim{height:34px;padding:0 10px 0 7px;gap:7px;font-size:12px}
@@ -71,3 +77,6 @@
 .island-controls button:hover{color:#fff}
 .island.bottom .island-controls{border-top:0}
 .island.bottom .island-main{padding-top:4px}
+
+.island-projects .island-task strong{flex:1;min-width:0;text-align:left}
+.island-projects .island-task .island-rounds{flex:none;font-size:11px;line-height:16px;color:#b7dfd3;font-variant-numeric:tabular-nums}

@@ -1,4 +1,5 @@
 import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {lstat,readdir,realpath,readFile} from 'node:fs/promises';
 import {hash,readJson,inside,atomic} from './config.mjs';
@@ -11,12 +12,48 @@ const browserExclusion=new RegExp([
   '(?:无需|不需(?:要)?|不含|不测|不涉及|排除|不要求|不包含|跳过)\\s*(?:测试|核对|验证|访问)?\\s*'+browserTerm+'(?:端|测试)?',
   browserTerm+'(?:端)?\\s*(?:不在本次范围|暂不测试|无需验证|本次不测)'
 ].join('|'),'giu');
+// Background references and value definitions describe where an item came
+// from. Preserve explicit channel actions, actual criteria and dispatches.
+export function channelText(text){
+  if(typeof text!=='string'||!/(?:后台|管理端|运营端|B端|订单列表)/u.test(text))return text;
+  const enumerated=/(?:枚举(?:值)?|可选值|字段取值|来源分类|类型说明)/u.test(text);
+  return text.split(/\r?\n/).map(line=>{
+    if(!/(?:小程序|\bH5\b)/iu.test(line))return line;
+    if(/验收|实测|检查|验证|需要|要求|必须|应当|应(?:在|显示|支持|打开)|新增|修改|点击|进入|登录|跳转到|展示|测试|回归|埋点|按钮|弹窗|页面|配置|适配|下单|支付|核对|打开|操作/u.test(line))return line;
+    const background=/^\s*(?:(?:需求|业务|项目)?背景|现状|背景说明)[：:]/u.test(line) &&
+      /(?:不|无需|不会|不再)(?:直接)?跳转(?:至|到)?(?:我司|本公司|本方|我方|微信)?(?:小程序|H5)/iu.test(line);
+    const definition=enumerated&&/^\s*(?:[-*•]\s*)?[^：:。；\n]{1,32}[：:]/u.test(line)&&
+      /(?:订单|记录|来源|标识|产生|属于|来自|类型)/u.test(line)&&
+      /(?:由用户在(?:微信)?小程序(?:进行|完成)|(?:小程序|H5)跳转(?:或者|或|模式)|来自(?:微信)?(?:小程序|H5))/iu.test(line);
+    return background||definition?line.replace(/微信小程序|小程序|\bH5\b/giu,''):line;
+  }).join('\n');
+}
+// A typed Web assertion can describe orders that originated in another
+// channel. Its expected value is not a request to launch that client.
+// Original source actions and structured channel assignments remain separate.
+export function terminalNarrative(row,text){
+  if(typeof text!=='string'||!(row?.channel==='web'||row?.role==='operations-web'||
+    row?.scenario==='operations-web'))return text;
+  return text.split(/([。；;！!？?\n])/u).map(line=>{
+    if(!/小程序|\bH5\b/iu.test(line))return line;
+    // Explicit cross-terminal operations still require review, even in an
+    // assertion whose primary target is the web console.
+    if(/(?:进入|登录|打开|切换到|测试|回归|检查|验证|核对|启动|访问)(?:微信|患者)?(?:小程序|H5)|(?:小程序|H5)(?:内|页面|端|上|中)?(?:需|应|必须|点击|展示|显示|登录|操作|下单|支付|提交|测试|验证|检查|回归|确认|核实|打开|选择|访问|按钮|页面|适配)/iu.test(line))return line;
+    if(!/(?:从|由|经|来自|来源|类型|分类|枚举|映射|取值|标识|订单|兑换码|权益|模式|渠道|方式|字段|为[“「"])/u.test(line))return line;
+    return line.replace(/微信小程序|小程序|\bH5\b/giu,'');
+  }).join('');
+}
 function inferRequirements(requirement,dispatches){
   const need=new Set(),mobile=new Set();
   let browserExcluded=false;
   const read=(c,title='')=>{
     if(!c||c.verification==='whitebox'||c.role==='source-whitebox')return;
-    const source=[c.text,c.expected,c.title,c.description,c.sourceRange?.original,title].filter(s=>typeof s==='string').join(' ');
+    // A resolved criterion often cites the whole PRD, including unrelated
+    // definitions. Use the same interpretation before and after gap resolution.
+    // Keep explicit actions, channel metadata and active dispatches authoritative.
+    const assertion=[c.text,c.expected,c.title,c.description].filter(s=>typeof s==='string').join('。');
+    const source=[terminalNarrative(c,assertion),channelText(c.sourceRange?.original),title]
+      .filter(s=>typeof s==='string').join(' ');
     const noPhone=/(?:无需|不需(?:要)?|不测|不涉及|排除|不要求|不包含|跳过)\s*(?:手机|真机|App)(?:端|真机|测试)?/i.test(source);
     const kept=source.replace(browserExclusion,'');
     if(kept!==source)browserExcluded=true;
@@ -39,7 +76,7 @@ function inferRequirements(requirement,dispatches){
   if(!criteria.length&&requirement){
     read(requirement,requirement.title);
     if(!requirement.intakeGaps?.length&&typeof requirement.source?.text==='string'&&!/仅白盒|只查代码/.test(requirement.source.text))
-      read({text:requirement.source.text});
+      read({text:channelText(requirement.source.text)});
   }
   else if(criteria.some(c=>c.verification!=='whitebox'&&c.role!=='source-whitebox'))read({text:requirement?.title});
   for(const channel of Array.isArray(requirement?.channels)?requirement.channels:[]){
@@ -50,7 +87,7 @@ function inferRequirements(requirement,dispatches){
   // assertion yet. Include its device in the advisory, never in the verdict.
   for(const gap of Array.isArray(requirement?.intakeGaps)?requirement.intakeGaps:[]){
     const text=gap?.sourceRange?.original;
-    if(typeof text==='string')for(const line of text.split(/\r?\n/)){
+    if(typeof text==='string')for(const line of channelText(text).split(/\r?\n/)){
       if(line&&!/仅白盒|只查代码|无需实测/.test(line))read({text:line});
     }
   }
@@ -71,7 +108,7 @@ export function readiness(needs,devices,env,config,at,taskId){
     if(['web','mini'].includes(id)){
       const tool=env?.items?.find(r=>r.id===id&&r.name===(id==='mini'?'微信开发者工具':'Codex 桌面端'));
       const ok=tool?.ready;
-      add(id,ok?'ok':'warn',ok?(id==='mini'?'检测到 IDE，执行前核对登录和项目':'检测到 Codex 桌面端，执行时核对浏览器连接和原页'):
+      add(id,ok?'ok':'warn',ok?(id==='mini'?'检测到 IDE，执行前核对登录和项目':'已检测到 Codex 桌面端，优先复用本轮连接，操作时核对原页'):
         (id==='mini'?'未找到适配版本，运行时可授权下载安装':'未检测到 Codex 桌面端，请核对桌面应用是否已安装'));
       continue;
     }
@@ -112,6 +149,16 @@ export function reviewNeeds(plan,additional=[]){
   if(known.has('android')||known.has('ios'))known.delete('phone');
   return ['web','android','ios','phone','mini'].filter(id=>known.has(id));
 }
+// After the first explicit confirmation, decisions to add another device
+// come from a new route, not a phrase in the AI's Web assertion. Preserve
+// untyped and legacy plans and explicit cross-channel steps for review.
+export function confirmedNeeds(plan,detected){
+  if(!Array.isArray(plan?.criteria)||!plan.criteria.length||
+    !plan.criteria.every(c=>c?.channel==='web'))return detected;
+  const routed=reviewNeeds({...plan,suggestedDevices:[]});
+  return Array.from(new Set([...detected.filter(id=>id!=='mini'||routed.includes(id)),...routed]));
+}
+
 export function reviewRows(needs,devices,env,config,at,taskId,locks=[]){
   const checks=readiness(needs,devices,env,config,at,taskId).checks;
   return checks.map(row=>{
@@ -128,7 +175,10 @@ export function reviewRows(needs,devices,env,config,at,taskId,locks=[]){
 }
 
 export const deviceId=(p,serial)=>p+'-'+hash(p+':'+serial.toLowerCase()).slice(0,24);
-export const deviceGate=serial=>'\\\\.\\pipe\\app-regression-android-'+hash(serial).slice(0,20);
+export const deviceGate=(serial,platform=process.platform,temp=tmpdir())=>{
+  const name='app-regression-android-'+hash(serial).slice(0,20);
+  return platform==='win32'?'\\\\.\\pipe\\'+name:join(temp,name+'.sock');
+};
 // Only a verified alias for the originally assigned device may be retried.
 // Do not swap in an arbitrary same-model phone after a disconnect.
 export function verifyAssignedPhone(items,packet){

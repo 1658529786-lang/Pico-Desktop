@@ -25,6 +25,11 @@ export function classifyFailure(row){
   const text=[row.summary,row.operation,row.actual,...(row.risks||[]),...(row.openQuestions||[])].join(' ').slice(0,6000);
   if(repeatedWrite.test(text)||nonTechnical.test(text)||actionRequired.test(text))return;
   const code=/^PICO_ENV\s+([A-Z_]{3,24})\s+(PRE_ACTION|READ_ONLY)\b/.exec(row.summary||'');
+  // The page was read successfully. Missing local evidence storage is not
+  // an extension outage, even if a legacy worker chose that incident code.
+  if((!code||code[2]==='READ_ONLY')&&['operations-web','patient-h5'].includes(row.scenario)&&
+     /(?:已(?:读取|核实|观察|看到|截取)|位置符合|符合(?:位置|预期)|页面可读|截图.{0,8}会话内)/u.test(text)&&
+     /(?:截图|图片|截屏|证据).{0,18}(?:无法|不能|不支持|未能|未完成|失败).{0,12}(?:持久化|落盘|写入|归档|保存)|(?:截图|图片|截屏).{0,10}(?:持久化|落盘|写入|归档|保存).{0,5}(?:失败|受限)/u.test(text))return;
   const component=({'operations-web':'browser','patient-h5':'browser','wechat-miniapp':'wechat-ide',
     'app-android':'android','app-ios':'ios'})[row.scenario];
   if(!component||code&&!validKind(component,code[1]))return;
@@ -112,6 +117,11 @@ export async function repairIssue(options,issue,diagnose,{
   try{
     db=await store(options.home);
     h=db.acquire(issue);
+    // Old installations classified the extension connector as a user
+    // action for two minutes, even on a fresh ticket. Reopen only obsolete
+    // connector incidents. Real site verification keeps its own lease.
+    if(issue.kind==='WEB_EXTENSION'&&!h.owner&&h.state==='manual'&&
+       ['REBIND_EXTENSION','REBIND_DOCUMENT'].includes(h.method))h=db.acquire({...issue,changed:true});
     const joined=!h.owner;
     for(let i=0;!issue.continuous&&!h.owner&&h.state==='diagnosing'&&i<joinLimit;i++){
       if(!i)publish(options,issue,h,'等待同一故障的排查结果',name+' · 已合并 '+h.count+' 项，保留各自的原任务和轮次。');
@@ -148,7 +158,7 @@ export async function repairIssue(options,issue,diagnose,{
       if(h.method==='CHANGED')return {...h,joined,verified:false,again:true,wait:300};
       if(h.state==='diagnosing'||h.state==='waiting'||h.state==='interrupted'||h.state==='superseded'){
         const wait=h.state==='diagnosing'?1500:Math.max(300,(h.due||Date.now()+2500)-Date.now());
-        const again=h.state==='diagnosing'?'等待同一故障的排查结果':'主会话继续排查'+name;
+        const again=h.state==='diagnosing'?'等待同一故障的排查结果':issue.kind==='WEB_EXTENSION'?'Pico 正在自动重连':'主会话继续排查'+name;
         const note=h.state==='diagnosing'?'共用同一轮排查，其他独立项可继续。':
           '复验未通过，已保留第 '+(detail?.round||1)+' 次排查结果。约 '+Math.ceil(wait/1000)+' 秒后重新核对并换方案。';
         publish(options,issue,h,again,note);

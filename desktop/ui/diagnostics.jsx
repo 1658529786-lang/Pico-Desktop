@@ -6,8 +6,9 @@ const icons={storage:FolderCheck,runtime:Waypoints,browser:Globe,codex:SquareTer
 const tones={ok:'mint',notice:'blue',warn:'amber'};
 const labels={ok:'通过',warn:'需处理',notice:'待确认'};
 const statusIcons={ok:CheckCircle2,notice:Info,warn:CircleAlert};
-export function safeReport(version,rows){
-  const lines=['Pico '+version+' · Windows x64 · 环境自检'];
+export function safeReport(version,rows,system={}){
+  const os=system.platform==='darwin'?'macOS '+(system.architecture==='arm64'?'Apple 芯片':'Intel'):'Windows x64';
+  const lines=['Pico '+version+' · '+os+' · 环境自检'];
   for(const row of rows){
     lines.push([row.id==='prd'&&'Codex 读取',row.title,labels[row.state],row.code,
       row.http&&'HTTP '+row.http,row.windowsCode,row.advice].filter(Boolean).join(' · '));
@@ -59,7 +60,7 @@ export function HealthPanel({initial=false,storageKey,dirty=false,onScan}){
     <div className="health-foot">
       <small>{initial?'自检不会阻止开始使用。':'报告不含账号、链接、正文和本机路径。'}</small>
       {initial&&recheck}
-      {!!rows.length&&<CopyBtn title="复制脱敏诊断" label="复制诊断" text={safeReport(state.updates?.version,rows)}/>}
+      {!!rows.length&&<CopyBtn title="复制脱敏诊断" label="复制诊断" text={safeReport(state.updates?.version,rows,state)}/>}
     </div>
   </>;
   if(initial)return <section className="health-welcome"><button type="button" aria-expanded={expanded}
@@ -70,7 +71,7 @@ export function HealthPanel({initial=false,storageKey,dirty=false,onScan}){
     {dirty&&<small className="amber">使用已保存的配置。保存后可复查新设置。</small>}
     {rows.length>0&&<ResultRows rows={rows}/>}
     <div className="health-foot"><small>报告不含账号、网址、正文和本机路径。</small>
-      {(!!rows.length)&&<CopyBtn label="复制诊断" title="复制脱敏诊断" text={safeReport(state.updates?.version,rows)}/>}
+      {(!!rows.length)&&<CopyBtn label="复制诊断" title="复制脱敏诊断" text={safeReport(state.updates?.version,rows,state)}/>}
     </div>
   </div>;
 }

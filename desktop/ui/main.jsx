@@ -16,6 +16,8 @@ import {Mini} from './hud.jsx';
 import {Guide} from './guide.jsx';
 import {Conversations} from './conversations.jsx';
 import './ui.css';
+import './upstream.css';
+import './mac.css';
 
 const mini=location.hash==='#mini';
 if(mini)document.documentElement.classList.add('mini-window');
@@ -33,8 +35,10 @@ class Boundary extends React.Component {
   render(){return this.state.error?<div className="failure"><AppLogo size={42}/><h2>未能显示此页面</h2><p>当前项目的文件已保留，可以重新加载工作台。</p><Btn primary onClick={()=>location.reload()}>重新加载</Btn></div>:this.props.children;}
 }
 function Controls(){
+  const {state}=useApp();
   const [max,toggle]=useState(false);
   useEffect(()=>window.qa.on('max',toggle),[]);
+  if(state.platform==='darwin')return null;
   return <div className="controls">{[['minimize','最小化',Minus],['maximize',max?'还原':'最大化',max?Copy:Square],['close','关闭',X]].map(([id,label,Icon])=><button key={id} className={id} onMouseEnter={id==='minimize'?()=>win('motion-warm'):undefined} onClick={()=>win(id)} title={label} aria-label={label}><Icon size={id==='maximize'?12:16} strokeWidth={1.6}/></button>)}</div>;
 }
 function TitleBar(){
@@ -59,8 +63,9 @@ function Sidebar({page}){
     {key==='team'&&s.team?.enabled&&(s.team.error||s.team.conflicts?<Dot kind="amber"/>:s.team.changes>0?<span className="nav-count">{s.team.changes}</span>:null)}
     {key==='tasks'&&count>0&&<span className="nav-count">{count}</span>}{key==='agents'&&s.agent.online&&<Dot/>}</button>;
   return <aside className="sidebar">
+    {s.platform==='darwin'&&<div className="mac-window-drag" aria-hidden="true"/>}
     <div className="brand"><AppLogo size={29}/><b>Pico</b><AppVersion/></div>
-    <button className="finder" onClick={()=>open('palette')}><Search size={15}/><span className="grow">快速查找</span><kbd>Ctrl K</kbd></button>
+    <button className="finder" onClick={()=>open('palette')}><Search size={15}/><span className="grow">快速查找</span><kbd>{s.platform==='darwin'?'⌘ K':'Ctrl K'}</kbd></button>
     <nav><div className="section-label">工作台</div>{sections.slice(0,4).map(item)}
     <button className="navitem" onClick={()=>open('conversations')}><MessagesSquare size={17} strokeWidth={1.75}/>Codex 会话<span className="spacer"/>{s.jobs.some(j=>active(j)&&j.type==='codexTest')&&<Dot/>}</button>
     <div className="section-label">测试项目</div>{sections.slice(4,8).map(item)}</nav>
@@ -120,7 +125,7 @@ function Toast({toast,hide}){
 function App(){
   const [state,update]=useState(null),[route,navigate]=useState({page:'overview',key:0}),[dialog,show]=useState(null),[toast,push]=useState(null),[error,fail]=useState('');
   const [incoming,receive]=useState(null),[overlay,front]=useState(null);
-  const dirty=useRef(false),draft=useRef(null),seq=useRef(1),main=useRef();
+  const dirty=useRef(false),draft=useRef(null),seq=useRef(1),main=useRef(),openedFinder=useRef(0);
   const notify=(text,kind='mint')=>push({text,kind});
   const dismiss=()=>{front(null);show(null);};
   const open=(type,props={})=>{front(null);show({type,props,key:++seq.current});};
@@ -171,7 +176,11 @@ function App(){
   useEffect(()=>{
     if(!state||!incoming)return;
     const r=incoming;
-    if(r.page==='intake')open('intake');
+    if(r.native&&r.page==='refresh'){void act('refresh');}
+    else if((r.native||r.page==='intake')&&(dialog||overlay||state.jobs?.some(j=>j.review))){
+      if(dialog?.type!==r.page)notify('请先处理当前窗口，已保留正在编辑的内容。','amber');
+    }
+    else if(['intake','palette','guide','conversations'].includes(r.page))open(r.page);
     else if(r.fromNotice)locate(r);
     else if(r.id)open(r.job?'job':'task',{id:r.id});
     else go(r.page||'overview',r);
@@ -179,14 +188,23 @@ function App(){
     receive(null);
   },[incoming,!!state]);
   useEffect(()=>{
+    if(mini||!state?.config||!state.finderCount||dialog||overlay||state.jobs?.some(j=>j.review))return;
+    if(state.finderRevision===openedFinder.current)return;
+    openedFinder.current=state.finderRevision;
+    open('intake');
+  },[state?.finderCount,state?.finderRevision,!!state?.config,dialog,overlay,state?.jobs?.some(j=>j.review)]);
+  useLayoutEffect(()=>{
+    document.documentElement.dataset.platform=state?.platform||'';
+  },[state?.platform]);
+  useEffect(()=>{
     if(mini)return;
     const hotkey=e=>{
       if(e.key==='F1'&&!document.querySelector('dialog[open]')){e.preventDefault();open('guide');return;}
       if(!state?.config)return;
-      if(e.ctrlKey&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){e.preventDefault();open('palette');}
+      if((state.platform==='darwin'?e.metaKey:e.ctrlKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){e.preventDefault();open('palette');}
     };
     document.addEventListener('keydown',hotkey);return()=>document.removeEventListener('keydown',hotkey);
-  },[!!state?.config]);
+  },[!!state?.config,state?.platform]);
   useEffect(()=>{
     const system=window.matchMedia('(prefers-color-scheme: dark)');
     const reduce=window.matchMedia('(prefers-reduced-motion: reduce)');

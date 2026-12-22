@@ -1,0 +1,62 @@
+{
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 18767
+  },
+  "database": "./data/intake.sqlite",
+  "clients": [
+    {
+      "id": "dev-platform",
+      "tokenEnv": "PICO_INBOUND_TOKEN",
+      "grants": [
+        {
+          "projectKey": "clinic",
+          "environments": [
+            "qa",
+            "stage"
+          ],
+          "subjects": [
+            "海南"
+          ],
+          "callbackUrl": "https://dev.example.com/hooks/pico",
+          "callbackTokenEnv": "PICO_CALLBACK_TOKEN"
+        }
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "key": "clinic",
+      "documents": [
+        {
+          "prefix": "https://docs.example.com/",
+          "tokenEnv": "PICO_DOCS_TOKEN"
+        }
+      ],
+      "artifacts": [
+        {
+          "prefix": "https://qa.example.com/reports/",
+          "tokenEnv": "PICO_RESULTS_TOKEN"
+        },
+        {
+          "prefix": "https://qa.example.com/evidence/",
+          "tokenEnv": "PICO_RESULTS_TOKEN"
+        }
+      ],
+      "components": [
+        {
+          "name": "clinic-web",
+          "repository": "https://git.example.com/clinic/clinic-web.git",
+          "service": "clinic-web",
+          "component": "frontend",
+          "channel": "web"
+        }
+      ],
+      "deployments": "./data/releases.json",
+      "exchange": "./data/qa",
+      "driver": "team4",
+      "teamRoot": "./team-rev4",
+      "queue": "./team-rev4/outputs/qa-service/queue.sqlite"
+    }
+  ]
+}

@@ -1,3 +1,11 @@
+// Clicking outside a review dialog must never be treated as a decision.
+// Other dialogs still dismiss on the native backdrop, but not on padding.
+export function backdropDismissed({target,currentTarget,clientX,clientY},enabled=true){
+  if(!enabled||!currentTarget||target!==currentTarget)return false;
+  const r=currentTarget.getBoundingClientRect();
+  return clientX<r.left||clientX>r.right||clientY<r.top||clientY>r.bottom;
+}
+
 // An upstream dependency can outlive the local job. Only an open job owns
 // controls such as pause and stop. A saved "waiting" snapshot owns neither.
 export function active(item){
@@ -38,7 +46,7 @@ export function dispatchSummary(job){
 }
 
 export function progressHint(job){
-  if(job.pausing)return '正在保存进度，已领取的派单完成后暂停。可以关闭此面板。';
+  if(job.pausing)return job.role==='worker'?'后续派单已暂停。当前会话正在收尾并释放资源，可以收起窗口。':'已停止后续派单。保存进度后可以继续，当前窗口可以收起。';
   if(job.stopping)return '正在停止本次运行。';
   if(job.dispatchPending||job.desktopWeb==='running')return '收到回执后，Pico 会自动核对并继续后续任务。可以收起这个窗口。';
   if(job.desktopWeb==='queued')return 'Pico 正在自动接续原桌面会话，无需重复打开或派单。';

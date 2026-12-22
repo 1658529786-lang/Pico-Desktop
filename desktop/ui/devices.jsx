@@ -1,6 +1,7 @@
 import React,{useState} from 'react';
 import {ArrowRight,ArrowUpRight,Check,ChevronRight,CircleAlert,Download,Ellipsis,PlugZap,RefreshCw,Settings2,ShieldCheck,Smartphone,Trash2,Usb,Wifi,Wrench,X} from 'lucide-react';
 import {api,cn,useApp,ago,fmtTime,channel,Dot,Spinner,Btn,Card,CardTitle,Note,Empty,Toggle,Modal} from './core.jsx';
+import {RunTiming} from './run-timing.jsx';
 
 // These tiny illustrations share the app's stroke widths and four accent colours.
 // Each part is native vector geometry so the figures stay crisp at desktop scaling.
@@ -136,13 +137,18 @@ export function DeviceView({id}){
   </Modal>;
 }
 export function DeviceHelp({platform}){
-  const {go,act}=useApp();
+  const {go,act,state,open}=useApp();
+  const mac=state.platform==='darwin';
+  const install=async()=>{const id=await act('device.androidTools');if(id)open('job',{id});};
   return <Modal title="连接手机" width={610} icon={Usb}>
-    {[['android','Android','通过支持传输数据的 USB 线连接，在开发者选项里开启 USB 调试。首次接入请在手机上确认授权。Pico 自动启动 ADB，若 Windows 仍无法识别，请通过 Windows 更新或手机厂商安装 USB 驱动。'],
-      ['ios','iPhone','请先解锁设备并选择“信任”。缺驱动时会尝试从微软商店安装。WebView 测试需开启 Web 检查器。原生控制需开发者模式和团队签名的 WDA。若提示待授权，请在手机详情启动设备隧道。']].filter(([k])=>!platform||platform===k).map(([id,name,desc])=>
+    {[['android','Android',mac?'连接可传输数据的 USB 线，在手机上开启并确认 USB 调试。优先使用本机 SDK，也可在这里准备独立工具。':'通过支持传输数据的 USB 线连接，在开发者选项里开启 USB 调试。首次接入请在手机上确认授权。请确认已安装 Android 平台工具。使用 Windows 时可通过系统更新或手机厂商安装 USB 驱动。'],
+      ['ios','iPhone',mac?'连接后解锁设备并选择“信任”。Pico 已内置 go-ios 和 Appium。网页测试需开启 Web 检查器，原生控制还需 Xcode、开发者模式和团队签名的 WDA。':'请先解锁设备并选择“信任”。缺驱动时会尝试从微软商店安装。WebView 测试需开启 Web 检查器。原生控制需开发者模式和团队签名的 WDA。若提示待授权，请在手机详情启动设备隧道。']].filter(([k])=>!platform||platform===k).map(([id,name,desc])=>
       <div className="connection-row" key={id}><Phone platform={id} size={82}/><div className="grow"><b>{name}</b><p>{desc}</p>
-        <div className="row wrap"><button className="link accent" onClick={()=>act('site',{id})}>查看指引 <ArrowUpRight size={13}/></button>
-        {id==='ios'&&<button className="link" onClick={()=>act('site',{id:'apple'})}>获取 Apple 设备<ArrowUpRight size={13}/></button>}
+        <div className="row wrap"><button className="link accent" onClick={()=>act('site',{id:mac&&id==='android'?'androidMac':id})}>查看指引 <ArrowUpRight size={13}/></button>
+        {mac&&id==='android'&&state.config.enabled.includes('android')&&!state.env?.items?.some(x=>x.name==='Android · ADB'&&x.ready)&&<>
+          <button className="link" onClick={()=>act('site',{id:'sdkTerms'})}>SDK 许可条款 <ArrowUpRight size={13}/></button>
+          <Btn small icon={Download} onClick={install}>准备 Android 工具</Btn></>}
+        {id==='ios'&&!mac&&<button className="link" onClick={()=>act('site',{id:'apple'})}>获取 Apple 设备<ArrowUpRight size={13}/></button>}
         <button className="link" onClick={()=>go('settings',{tab:id})}>高级设置<ChevronRight size={13}/></button></div></div></div>)}
     <Note>连接后可在设备卡片中选择默认手机。测试应用内的定位等原生权限由 Codex 处理。首次配对、手机解锁和 USB 调试确认需本人操作，完成后 Pico 会再次识别。</Note>
   </Modal>;
@@ -182,8 +188,8 @@ function InstallWechat({job,visible}){
   return <Modal title="安装微信开发者工具？" icon={Download} subtitle={title?title.slice(0,60)+' · 小程序测试':'本次小程序测试缺少适配的 IDE'} width={510}
     close={()=>answer(false)} footer={<><Btn ghost disabled={pending} onClick={()=>answer(false)}>暂不安装</Btn><span className="spacer"/>
     <Btn primary icon={Download} disabled={pending} onClick={()=>answer(true)}>下载并安装</Btn></>}>
-    <div className="wechat-install"><ToolArt ide/><div><b>微信开发者工具</b><p className="sub">Windows x64 · {version} · 约 {Math.round(size/1048576)} MB</p></div></div>
-    <p>从腾讯下载 IDE，并从 7-Zip 官方源获取解包工具。Pico 会校验文件和腾讯签名，保留电脑上的其他版本。</p>
+    <div className="wechat-install"><ToolArt ide/><div><b>微信开发者工具</b><p className="sub">{state.platform==='darwin'?'macOS '+(state.architecture==='arm64'?'Apple 芯片':'Intel'):'Windows x64'} · {version} · 约 {Math.round(size/1048576)} MB</p></div></div>
+    <p>{state.platform==='darwin'?'从腾讯下载对应芯片的磁盘映像。校验安装包和应用签名后，安装在 Pico 数据目录中，保留已有版本。':'从腾讯下载 IDE，并从 7-Zip 官方源获取解包工具。Pico 会校验文件和腾讯签名，保留电脑上的其他版本。'}</p>
     <div className="wechat-path"><span className="sub">安装位置</span><span>{path}</span></div>
     <Note>装好后自动检查本机环境。首次使用可能需要微信扫码。暂不安装时，小程序测试会保留为待办，其他测试可继续。</Note>
   </Modal>;
@@ -239,6 +245,7 @@ function DeviceSelection({job,visible}){
   const changed=picked.some(x=>!job.review.needs.includes(x))||picked.length!==job.review.needs.length||!!note.trim();
   const task=s.tasks.find(t=>t.id===job.taskId),warnings=items.filter(r=>r.attention);
   const [pending,wait]=useState('');
+  const [refreshing,setRefreshing]=useState(false);
   const send=async approved=>{
     if(analyzing){if(approved===false)await act('task.pause',{id:job.taskId,jobId:job.id});return;}
     if(pending)return;
@@ -247,11 +254,15 @@ function DeviceSelection({job,visible}){
       try{await act('job.reviseDevices',{id:job.id,token,needs:picked,note});}finally{wait('');}
       return;
     }
-    const refresh=approved==='refresh';wait(refresh?'refresh':approved?'yes':'no');
+    if(approved==='refresh'){
+      if(refreshing)return;
+      setRefreshing(true);
+      try{await act('job.refreshDevices',{id:job.id,token});}finally{setRefreshing(false);}
+      return;
+    }
+    wait(approved?'yes':'no');
     try{
-      const data={id:job.id,token};
-      if(refresh)await act('job.refreshDevices',data);
-      else await act('job.confirmDevices',{...data,approved,approvedQaOrders:approved===true&&canCreate&&allowOrders,
+      await act('job.confirmDevices',{id:job.id,token,approved,approvedQaOrders:approved===true&&canCreate&&allowOrders,
         connectDesktop:approved===true&&connectDesktop});
     }
     finally{wait('');}
@@ -260,6 +271,7 @@ function DeviceSelection({job,visible}){
   const subtitle=task?.title&&task.title!==task.id?task.title.slice(0,56):'请核对本次测试范围';
   const title=analyzing?'重新分析需求':editing?'调整测试设备':job.review.change?'确认范围变更':extra?'确认新增测试设备':'确认开测范围';
   return <Modal title={title} icon={editing?Settings2:ShieldCheck} subtitle={subtitle} width={690}
+    closeOnBackdrop={false} closeLabel={editing&&!analyzing?'返回':analyzing?'暂停任务':'稍后再测并暂停任务'}
     close={()=>editing&&!analyzing?edit(false):send(false)}
     footer={analyzing?<Btn ghost onClick={()=>send(false)}>暂停任务</Btn>:editing?
       <><Btn ghost onClick={()=>edit(false)} disabled={!!pending}>返回</Btn><span className="spacer"/>
@@ -267,6 +279,7 @@ function DeviceSelection({job,visible}){
       <><Btn disabled={!!pending} ghost busy={pending==='no'} onClick={()=>send(false)}>稍后再测</Btn><div className="spacer"/>
         <Btn disabled={!!pending} primary icon={ArrowRight} busy={pending==='yes'} onClick={()=>send(true)}>{connectDesktop?'接入 Codex 并开测':'确认并开始'}</Btn></>}>
     <ScopeSummary subject={subject||task?.subject} environment={environment} deployments={deployments}/>
+    <RunTiming timing={job.timing} live/>
     {analyzing?<><div className="row"><Spinner/>Codex 正在对照原始 PRD 和你的调整，复核任务拆解…</div>
       <Note>复核完成后会显示调整后的范围。当前没有启动测试。</Note></>:editing?<>{/* Keep scope visible while editing. */}
     <div><b>选择本次需要的终端</b><p className="sub">可同时添加或移除多项。选中真机系统后，会替换「不限系统」。</p></div>
@@ -293,7 +306,7 @@ function DeviceSelection({job,visible}){
     {error&&<Note kind="amber">{error}</Note>}
     <div className="row device-summary"><b>本次需要 {items.length} 类终端</b><span className="spacer"/>
       <Btn ghost small icon={Settings2} disabled={!!pending} onClick={()=>edit(true)}>调整设备</Btn>
-      <Btn ghost small icon={RefreshCw} busy={pending==='refresh'} title="刷新设备连接状态" disabled={!!pending} onClick={()=>send('refresh')}>刷新状态</Btn></div>
+      <Btn ghost small icon={RefreshCw} busy={refreshing} title="刷新所选终端和部署状态，可同时确认开测" disabled={!!pending} onClick={()=>send('refresh')}>刷新状态</Btn></div>
     <div className={cn('review-devices',items.length>1&&'multiple')} aria-live="polite">
       {items.map(r=><div className={cn('review-device',r.mood)} key={r.id}>
         {['web','mini'].includes(r.id)?<ToolArt ide={r.id==='mini'} offline={r.mood==='offline'}/>:<Phone platform={r.id} size={66} mood={r.mood==='checking'?'waiting':r.mood}/>}

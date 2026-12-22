@@ -7,6 +7,46 @@ import {configFile,readJson,personal} from './config.mjs';
 import {verifiedDir} from './note-policy.mjs';
 
 const ticket=id=>typeof id==='string'&&/^chat-prd-[a-f0-9]{64}$/.test(id);
+// The desktop generates only these three public identifiers. The project
+// still authenticates the live thread and takes the original resource lock.
+// Carry them as one argument to avoid PowerShell script blocks losing stdin.
+const keyPattern=/^--pico-key=(chat-prd-[a-f0-9]{64}):(prd-[a-f0-9]{24}):([1-9][0-9]{0,8})$/;
+export function claimArgument({taskId,dispatchId,attempt}){
+  const value='--pico-key='+taskId+':'+dispatchId+':'+attempt;
+  if(!Number.isSafeInteger(attempt)||!keyPattern.test(value))throw Error('派单标识或轮次无效。');
+  return value;
+}
+export function bridgeTicket(kind,args){
+  if(!Array.isArray(args)||!args.some(v=>typeof v==='string'&&v.startsWith('--pico-key=')))return {args};
+  const m=kind==='agent'&&args.length===3&&args[0]==='worker-dispatch'&&args[1]==='claim'&&
+    keyPattern.exec(args[2]);
+  if(!m)throw Error('只允许原派单领取使用本轮标识。');
+  const [,taskId,dispatchId,n]=m;
+  return {args:['worker-dispatch','claim','-'],input:JSON.stringify({taskId,dispatchId,attempt:Number(n)})};
+}
+
+// Project claim runs in the real worker. A prior owner can also produce
+// state=running, but only a new claim returns both the token and bound rules.
+// Pass only confirmed status and the project-selected guidance to the chat.
+export function claimDisplay(value,key,owner){
+  if(!value||!key||!['running','waiting_resource','completed','queued'].includes(value.state)||
+    value.taskId!==key.taskId||value.dispatchId!==key.dispatchId||value.attempt!==key.attempt)
+    throw Error('派单未返回本轮有效状态。');
+  const {state,instructions}=value;
+  if(state!=='running'||!owner||value.chatId!==owner||typeof value.claimToken!=='string'||
+    !value.claimToken||!instructions)return {state,claimed:false};
+  const {role,skill,scenario,instructions:rules}=instructions;
+  if(![role,skill,scenario].every(s=>typeof s==='string'&&/^[a-z0-9][a-z0-9-]{0,80}$/i.test(s))||
+    typeof rules!=='string'||!rules.trim()||rules.includes(value.claimToken))
+    throw Error('本轮派单规则不完整，请核对原会话。');
+  // AGENTS and TESTING are read before claiming. Show the selected Skill
+  // and workflow first, ahead of the long project text in a bounded terminal.
+  const begin=rules.search(new RegExp('(?:^|\\n)---\\r?\\nname:\\s*'+skill+'[ \\t]*\\r?\\n','u'));
+  const selected=begin>0?rules.slice(begin).trim():rules;
+  return {state,claimed:true,instructions:{role,skill,scenario,
+    ...(begin>0?{skillAndWorkflow:selected,projectRules:rules.slice(0,begin).trim()}:{fullText:selected})}};
+}
+
 export function localTicketCommand(kind,args){
   if(kind!=='agent'||!Array.isArray(args))return false;
   const [command,action,value]=args;

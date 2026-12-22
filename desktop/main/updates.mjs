@@ -2,6 +2,7 @@ import {lstat,realpath,mkdir,open,rename,unlink,statfs} from 'node:fs/promises';
 import {join,relative,dirname} from 'node:path';
 import {atomic,readJson} from './config.mjs';
 import {PublicReader} from './github-updates.mjs';
+import {macFile,verifyMac,differential} from './mac-feed.mjs';
 import {prepareDelta,cleanParts} from './delta.mjs';
 import {verifyManifest,shaFile,newer,isVersion} from './release.mjs';
 import {archivedVersions,notesFor} from './release-notes.mjs';
@@ -37,15 +38,19 @@ function resultCode(arg,version){
 }
 
 export class Updates {
-  constructor({home,rt,version,publicKey,onRelease=()=>{},change=()=>{},blocker=()=>'',reader,now=Date.now,installResult=process.argv.find(a=>a.startsWith('--pico-update-result='))}) {
+  constructor({home,rt,version,publicKey,macArch=process.platform==='darwin'?process.arch:'',onRelease=()=>{},change=()=>{},blocker=()=>'',reader,now=Date.now,installResult=process.argv.find(a=>a.startsWith('--pico-update-result='))}) {
     if(!isVersion(version))throw Error('当前版本无效。');
     Object.assign(this,{home,version,publicKey,onRelease,change,blocker,now,installResult});
     this.app=dirname(rt);
-    this.reader=reader||new PublicReader();
+    this.macArch=macArch;
+    this.reader=reader||new PublicReader(undefined,macArch);
     this.dir=join(home,'updates');
     this.configPath=join(home,'updates.json');
     this.config={auto:true,lastChecked:0,paused:''};
     this.progress={state:'idle',received:0,size:0,available:'',error:'',notice:''};
+  }
+  verify(signed,legacyReceipt=false){
+    return this.macArch?verifyMac(signed,this.publicKey,this.macArch):verifyManifest(signed,this.publicKey,{legacyReceipt});
   }
   async init(){
     try{
@@ -53,6 +58,9 @@ export class Updates {
       if(saved){
         this.config={auto:saved.account===''||saved.auto!==false,ready:saved.ready,lastChecked:Number.isSafeInteger(saved.lastChecked)?saved.lastChecked:0,
           paused:isVersion(saved.paused)?saved.paused:''};
+        if(this.macArch&&isVersion(saved.base)&&/^[0-9a-f]{64}$/.test(saved.baseSha)){
+          this.config.base=saved.base;this.config.baseSha=saved.baseSha;
+        }
         this.progress.state='idle';
         if(isVersion(saved.installing)){
           if(newer(saved.installing,this.version)){
@@ -117,11 +125,17 @@ export class Updates {
     const saved=await localFile(receipt);
     if(!saved||saved.size>8192)return;
     const signed=await readJson(receipt);
-    const meta=verifyManifest(signed,this.publicKey,{legacyReceipt:true});
+    const meta=this.verify(signed,true);
     const target=join(this.dir,meta.file);
     const exists=await localFile(target);
     if(!newer(meta.version,this.version)){
-      if(exists?.size===meta.size&&await shaFile(target)===meta.sha256)await unlink(target);
+      // Keep one verified ZIP as the source for the next Mac differential update.
+      if((!this.macArch||meta.version!==this.version)&&exists?.size===meta.size&&await shaFile(target)===meta.sha256)await unlink(target);
+      if(this.macArch&&meta.version===this.version&&isVersion(this.config.base)&&newer(this.version,this.config.base)){
+        const old=join(this.dir,macFile(this.config.base,this.macArch));
+        if((await localFile(old))&&this.config.baseSha&&await shaFile(old)===this.config.baseSha)await unlink(old);
+        delete this.config.base;delete this.config.baseSha;await this.save();
+      }
       if(meta.delta)cleanParts(this.dir,meta.version);
       await unlink(receipt).catch(absent);
       return;
@@ -131,12 +145,12 @@ export class Updates {
     // or paused scan, repeat that comparison before offering another restart.
     if(this.config.paused===meta.version)return;
     if(!exists||exists.size!==meta.size||await shaFile(target)!==meta.sha256)throw Error('更新文件发生变化。');
-    verifyManifest(signed,this.publicKey);
-    if(!meta.delta)throw Error('缺少增量数据。');
+    this.verify(signed);
+    if(!this.macArch&&!meta.delta)throw Error('缺少增量数据。');
     const stats=this.config.ready?.version===meta.version?this.config.ready:{};
     this.candidate={...meta,signed,target};
     const size=Number.isSafeInteger(stats.size)?stats.size:meta.size;
-    this.set({state:'ready',received:size,size,available:meta.version,fullSize:meta.delta.size,reused:stats.reused,changed:stats.changed});
+    this.set({state:'ready',received:size,size,available:meta.version,fullSize:meta.delta?.size||meta.size,reusedBytes:stats.reusedBytes,reused:stats.reused,changed:stats.changed});
   }
   async single(fn) {
     if(this.busy||this.closed)throw Error('正在处理更新，请稍候。');
@@ -162,7 +176,7 @@ export class Updates {
       this.set({state:'checking',error:'',notice:manual?'':this.progress.notice});
       try{
         const signed=await this.reader.document(signal);
-        const meta=verifyManifest(signed,this.publicKey);
+        const meta=this.verify(signed);
         const available=meta.version;
         if(!newer(available,this.version)){
           this.candidate=null;
@@ -170,7 +184,7 @@ export class Updates {
           this.config.lastChecked=this.now();this.config.paused='';delete this.config.retry;await this.save();
           this.set({state:'current',available:'',size:0,received:0,fullSize:0,changed:null,reused:null});return;
         }
-        if(!meta.delta)throw Error('新版本缺少增量索引，已停止下载。');
+        if(!this.macArch&&!meta.delta)throw Error('新版本缺少增量索引，已停止下载。');
         signal.throwIfAborted();
         this.offer=meta;
         // Only a newer, signed stable release can generate a system notification.
@@ -203,7 +217,7 @@ export class Updates {
         const target=join(this.dir,meta.file);
         const part=target+'.part';
         const existing=await localFile(target);
-        this.set({available,size:meta.size,received:0,fullSize:meta.delta.size,count:0,scanned:0,changed:null,reused:null});
+        this.set({available,size:meta.size,received:0,fullSize:meta.delta?.size||meta.size,reusedBytes:0,changedBlocks:0,count:0,scanned:0,changed:null,reused:null});
         if(existing){
           this.set({state:'verifying',received:existing.size});
           if(existing.size===meta.size&&await shaFile(target,signal)===meta.sha256){
@@ -217,8 +231,17 @@ export class Updates {
         if(offset<meta.size){
           const disk=await statfs(this.dir);
           if(disk.bavail*disk.bsize<meta.size-offset+64*1024*1024)throw Error('磁盘空间不足，请清理后重试。');
+          let plan;
+          if(this.macArch&&!offset){
+            const source=join(this.dir,macFile(this.version,this.macArch));
+            if(await localFile(source)){
+              this.set({state:'sizing',received:0});
+              try{plan=await differential({reader:this.reader,meta,source,signal,progress:p=>this.set(p)});}
+              catch{signal.throwIfAborted();} // Full download still requires the signed SHA-256.
+            }
+          }
           this.set({state:'downloading',received:offset});
-          const {stream,start}=await this.reader.download(meta,signal,offset);
+          const {stream,start}=plan||await this.reader.download(meta,signal,offset);
           await this.receive(stream,part,start,meta.size,signal);
         }
         this.set({state:'verifying',received:meta.size});
@@ -234,6 +257,9 @@ export class Updates {
         if(signal.aborted||isPaused(e)){
           this.config.paused=this.progress.available;await this.save().catch(()=>{});
           this.set({state:'paused',error:''});
+        }else if(this.macArch&&e?.code==='HTTP_404'&&this.progress.state==='checking'&&!previous){
+          this.config.lastChecked=this.now();await this.save();
+          this.set({state:'idle',available:'',notice:'当前发布渠道尚未提供本机芯片的 Mac 更新清单。可继续使用当前版本。'});
         }else if(previous&&previous===this.candidate){
           this.set({state:'ready',error:safeMessage(e)});
         }else this.set({state:'error',error:safeMessage(e)});
@@ -267,6 +293,15 @@ export class Updates {
     return true;
   }
   async ready(meta,signed,target,signal){
+    if(this.macArch){
+      signal.throwIfAborted();
+      await atomic(join(this.dir,'verified.json'),JSON.stringify(signed));
+      this.config.ready={size:meta.size,version:meta.version,reusedBytes:this.progress.reusedBytes||0};
+      await this.save();
+      this.candidate={...meta,signed,target};
+      this.set({state:'ready',size:meta.size,received:meta.size,available:meta.version,error:''});
+      return;
+    }
     const plan=await prepareDelta({app:this.app,dir:this.dir,version:meta.version,delta:meta.delta,reader:this.reader,signal,
       progress:patch=>this.set({...patch,received:meta.size+patch.received,...(patch.size!=null?{size:meta.size+patch.size}:{})})});
     signal.throwIfAborted();
@@ -283,7 +318,7 @@ export class Updates {
       const issue=this.blocker();
       if(issue)throw Error(issue);
       const {target,signed}=this.candidate;
-      const meta=verifyManifest(signed,this.publicKey);
+      const meta=this.verify(signed);
       if(!newer(meta.version,this.version))throw Error('更新版本无效。');
       await this.folder();
       if(target!==join(this.dir,meta.file)||(await localFile(target))?.size!==meta.size||await shaFile(target,signal)!==meta.sha256){
@@ -296,9 +331,13 @@ export class Updates {
       await prepare();
       signal.throwIfAborted();
       if(this.blocker())throw Error(this.blocker());
+      if(this.macArch){
+        const old=join(this.dir,macFile(this.version,this.macArch));
+        if(await localFile(old)){this.config.base=this.version;this.config.baseSha=await shaFile(old,signal);}
+      }
       this.config.installing=meta.version;
       await this.save();
-      try{await handoff({target,...meta});}
+      try{await handoff({target,...meta,...(this.macArch&&{signal})});}
       catch(e){delete this.config.installing;await this.save();throw e;}
       return true;
     });

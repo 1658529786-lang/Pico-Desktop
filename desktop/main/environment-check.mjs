@@ -28,7 +28,7 @@ async function directoryCheck(folder){
   }
 }
 async function codexCheck(bin,run){
-  if(!bin||!isAbsolute(bin)||!/^codex\.exe$/i.test(basename(bin))||!await file(bin))
+  if(!bin||!isAbsolute(bin)||!(process.platform==='darwin'?/^codex$/:/^codex\.exe$/i).test(basename(bin))||!await file(bin))
     return item('codex','CODEX_MISSING','warn','Codex CLI','未找到可用程序。请在「Agent 接入」核对路径。');
   try{
     await run(bin,['login','status'],9000);

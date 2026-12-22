@@ -1,6 +1,11 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.1.7',[
+    '新增上游接单。配置后随 Pico 启动，可接收提测、回传缺陷、按原单复测并通知最终验收结果。',
+    '复用有效的设备检查结果和已定位的浏览器页面，减少开测前的重复等待。任务详情新增分阶段耗时。',
+    '灵动岛和最近任务按需求合并展示。Axure 原型可读取首屏外的元素，用例先明确通过标准，需求疑问汇总到报告。'
+  ]],
   ['1.1.6',[
     '后台测试按主体、平台和环境直接定位入口，换电脑无需准备浏览器书签。',
     '接回浏览器时核对具体应用，避免进入同域名下的其他后台。保留已登记的站内登录跳转。',

@@ -9,12 +9,14 @@ import {scrub} from './config.mjs';
 import {hasTlsCredentialFailure} from './prd-access.mjs';
 import {browserQuestion,documentResponse} from './document-tool.mjs';
 import {pageResponse} from './desktop-link.mjs';
+import {designSpec,missingDesign} from './case-design.mjs';
+import {firstKnowledgeSpec,missingLookup} from './knowledge-batch.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 const interrupted=()=>new NeedsInput('与 Codex 的连接已断开。请先在本需求的会话中确认当前操作，再继续原任务。','retry');
 const unavailable=()=>new NeedsInput('无法创建 Codex 可见会话。请检查 Codex 桌面端和 Pico 随附的 CLI 版本。未转为后台执行。','version');
 
-export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,queueAccess=false,desktopPage}){
+export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,queueAccess=false,desktopPage,chatRole,preparationSignal,pausing,caseLookup,caseDesign}){
   signal.throwIfAborted();
   const child=spawn(bin,['app-server','--listen','stdio://'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
   const pending=new Map();
@@ -66,6 +68,17 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
   signal.addEventListener('abort',abort,{once:true});
   async function request({id,method,params:p}){
     const active=()=>!!thread&&!!turn&&p?.threadId===thread&&p.turnId===turn&&!signal.aborted&&!ended&&!closing&&!exited&&!broken&&!!settle;
+    if(method==='item/tool/call'&&!readOnly&&chatRole==='lead'&&active()&&p.namespace==null&&p.tool===designSpec.name){
+      const result=caseDesign&&!pausing?.()?await caseDesign.run(p.arguments).catch(missingDesign):missingDesign();
+      if(active())send({id,result});
+      return;
+    }
+    if(method==='item/tool/call'&&!readOnly&&chatRole==='lead'&&active()&&p.namespace==null&&p.tool===firstKnowledgeSpec.name){
+      // A resumed lead may remember the old tool. It cannot repeat the initial lookup.
+      const result=caseLookup&&!pausing?.()?await caseLookup.run(p.arguments).catch(missingLookup):missingLookup();
+      if(active())send({id,result});
+      return;
+    }
     if(method==='item/tool/call'&&!readOnly&&browserAccess&&desktopPage&&active()&&p.tool===desktopPage.spec.name&&p.namespace==null){
       const result=await pageResponse(p,desktopPage,signal);
       if(active())send({id,result});
@@ -146,7 +159,7 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
     const done=new Promise((resolve,reject)=>{settle={resolve,reject};});
     done.catch(()=>{});
     const step=readOnly?'Codex 核对材料':'Codex 会话进行中';
-    const actions={commandExecution:'检查项目',mcpToolCall:'调用项目工具',dynamicToolCall:desktopPage?'接回原浏览器':'在 Pico 中读取原文',webSearch:'核对来源',fileChange:'更新任务记录'};
+    const actions={commandExecution:'检查项目',mcpToolCall:'调用项目工具',dynamicToolCall:caseLookup?'核对项目和团队知识':desktopPage?'接回原浏览器':'在 Pico 中读取原文',webSearch:'核对来源',fileChange:'更新任务记录'};
     listener=(method,p)=>{
       if(p?.threadId!==thread)return;
       if(!turn){
@@ -155,7 +168,7 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
       }
       if((p.turnId||p.turn?.id)!==turn)return;
       if(method==='item/started'&&Object.hasOwn(actions,p.item?.type)){
-        progress({step,note:actions[p.item.type]+' · 第 '+(++count)+' 次操作',actions:count});
+        progress({step,note:(p.item.type==='dynamicToolCall'&&p.item.tool===designSpec.name?'检查验收标准与候选用例':actions[p.item.type])+' · 第 '+(++count)+' 次操作',actions:count});
       }else if(readOnly&&method==='item/completed'&&p.item?.type==='commandExecution'&&p.item.exitCode!==0){
         if(hasTlsCredentialFailure(p.item.aggregatedOutput))onTlsFailure?.();
       }else if(method==='item/completed'&&p.item?.type==='agentMessage'&&typeof p.item.text==='string'){
@@ -178,19 +191,33 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
         }
       }
     };
+    let sent=false;
+    const drain=()=>{
+      if(sent||chatRole!=='worker'||!pausing?.()||!thread||!turn||signal.aborted)return;
+      sent=true;
+      // Only this private client's active worker. No new turn, no interrupt,
+      // no replay if the worker completed concurrently or doesn't support steer.
+      const text='Pico 已暂停派单。停止新的测试动作，不再排查、重试或切换页面。尚未领取则不要领取，立即结束；已领取则只整理现有证据，按该轮项目规则提交真实结果或未完成原因并释放资源。不要将暂停判为缺陷或通过。';
+      try{void call('turn/steer',{threadId:thread,expectedTurnId:turn,input:[{type:'text',text}]},2500).catch(()=>{});}catch{}
+    };
     try{
+      if(chatRole==='worker'&&pausing?.())throw new NeedsInput('派单已暂停，当前会话尚未开始。','dispatch');
       const out=await call('turn/start',{...params,...picoTurnPolicy});
       turn=out?.turn?.id;
       if(!turn)throw interrupted();
+      if(chatRole==='worker'){
+        preparationSignal?.addEventListener('abort',drain,{once:true});
+        drain();
+      }
       progress({step,note:'已打开本需求的 Codex 会话。'});
       const queued=awaitingTurn;awaitingTurn=null;
       for(const msg of early){if(!turn)break;listener(...msg);}
       for(const msg of queued)void request(msg).catch(()=>fail(unavailable()));
       return await done;
-    }finally{settle=listener=awaitingTurn=null;turn=null;thread=null;}
+    }finally{preparationSignal?.removeEventListener('abort',drain);settle=listener=awaitingTurn=null;turn=null;thread=null;}
   }
   try{
-    await call('initialize',{clientInfo:{name:'pico',title:'Pico',version},capabilities:{experimentalApi:!!(readOnly&&reader||queueAccess)}});
+    await call('initialize',{clientInfo:{name:'pico',title:'Pico',version},capabilities:{experimentalApi:!!(readOnly&&reader||queueAccess||(caseLookup||caseDesign)&&chatRole==='lead')}});
     send({method:'initialized'});
     return {call,run,close};
   }catch(e){await close();throw e;}

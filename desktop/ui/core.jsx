@@ -1,6 +1,7 @@
 import React,{useState,useEffect,useContext,createContext,useRef} from 'react';
 import {CircleAlert, LoaderCircle, Search, Inbox, Check, X, ChevronRight, Copy, AlertTriangle, CheckCircle2, Info, ExternalLink, Pin, ListChecks, ChevronDown} from 'lucide-react';
 import {statusLabels,channels} from '../shared/schema.mjs';
+import {backdropDismissed} from './task-progress.mjs';
 export {active} from './task-progress.mjs';
 
 export const api=window.qa.request;
@@ -100,15 +101,15 @@ export function AppVersion(){
   return version?<span className="app-version" aria-label={'当前版本 '+version}>v{version}</span>:null;
 }
 export const AppLogo=({size=29})=><img draggable="false" className="mark" width={size} height={size} alt="" src="../assets/mark.svg"/>;
-export function Modal({title,subtitle,children,footer,width=600,close,side=false,icon:Icon}){
+export function Modal({title,subtitle,children,footer,width=600,close,closeOnBackdrop=true,closeLabel='关闭',side=false,icon:Icon}){
   const ref=useRef(null);
   const {dismiss}=useApp();
   const back=close||dismiss;
   useEffect(()=>{const el=ref.current;el.showModal();return()=>el.close();},[]);
   return <dialog ref={ref} aria-label={typeof title==='string'?title:'详情'} className={cn('modal',side&&'drawer')} style={{width}}
-    onCancel={e=>{e.preventDefault();back();}} onMouseDown={e=>{if(e.target===e.currentTarget){const r=ref.current.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)back();}}}>
+    onCancel={e=>{e.preventDefault();back();}} onMouseDown={e=>{if(backdropDismissed(e,closeOnBackdrop))back();}}>
     <div className="modal-head"><div className="grow"><h2>{Icon&&<Icon size={18}/>}{title}</h2>{subtitle&&<p>{subtitle}</p>}</div>
-    <Btn icon={X} ghost onClick={back} title="关闭" aria-label="关闭"/></div><div className="modal-body">{children}</div>{footer&&<div className="modal-foot">{footer}</div>}</dialog>;
+    <Btn icon={X} ghost onClick={back} title={closeLabel} aria-label={closeLabel}/></div><div className="modal-body">{children}</div>{footer&&<div className="modal-foot">{footer}</div>}</dialog>;
 }
 export function useRequest(fn,deps,options={}) {
   const [state,set]=useState({busy:true,data:null,error:''});

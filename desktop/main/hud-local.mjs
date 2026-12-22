@@ -1,9 +1,27 @@
 // In-process provider. Open metadata indexes read-only. No companion executable,
 // background service, desktop hooks, IPC listener or account login is needed.
 import {homedir} from 'node:os';
-import {basename,isAbsolute,join,relative,resolve} from 'node:path';
+import {basename,isAbsolute,join,relative,resolve,toNamespacedPath} from 'node:path';
 import {lstat,open,readdir,realpath} from 'node:fs/promises';
 import {projectChats} from './codex-chats.mjs';
+
+// A displayed Windows session may have an extended-length path even when
+// the workspace uses a drive path. Only compare the two forms for display.
+// Do not resolve links, change raw cwd or widen any authorization check.
+export function sameHudWorkspace(a,b){
+  if(typeof a!=='string'||typeof b!=='string'||!isAbsolute(a)||!isAbsolute(b))return false;
+  if(process.platform!=='win32')return relative(a,b)==='';
+  const displayPath=p=>{
+    if(p.includes('\0')||/^\\\\\.\\/u.test(p))return;
+    if(/^\\\\\?\\/u.test(p)){
+      if(!/^\\\\\?\\(?:[a-z]:\\|UNC\\[^\\]+\\[^\\]+(?:\\|$))/iu.test(p)||
+        /(?:^|\\)\.\.?(?:\\|$)/u.test(p)||p.includes('/'))return;
+    }else if(!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/iu.test(p))return;
+    return toNamespacedPath(resolve(p));
+  };
+  const x=displayPath(a),y=displayPath(b);
+  return !!x&&!!y&&relative(x,y)==='';
+}
 
 const uuid=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const iso=value=>new Date(value).toISOString();
@@ -149,12 +167,14 @@ function aggregate(events,args,partial){
   return {generatedAt:iso(b),query:args,coverage:{partial},sessionCount:sessions.size,totals:partial&&!sessions.size?{}:fmt(total),
     models:Array.from(byModel.values(),fmt),providers:Array.from(bySource.values(),fmt),buckets:Array.from(buckets.values(),fmt)};
 }
+// A symbol is local to this host and never serialized to the renderer.
+export const localPicoChats=Symbol('Pico chat metadata');
 export class LocalHud {
   constructor({home=homedir(),root=process.env.CODEX_HOME||join(home,'.codex'),context=()=>({}),now=Date.now}={}){
     this.home=home;this.root=resolve(root);this.context=context;this.now=now;
     this.samples=new Map();
   }
-  close(){this.closed=true;this.samples.clear();this.rows=null;}
+  close(){this.closed=true;this.samples.clear();this.rows=null;this.latestChats=[];}
   async refresh(force=false){
     if(this.closed)throw Error('closed');
     if(this.loading)return this.loading;
@@ -166,6 +186,7 @@ export class LocalHud {
     const {config,tasks=[],jobs=[]}=this.context();
     const local=()=>config?.workspace?projectChats(config,tasks.slice(0,60),{}):Promise.resolve([]);
     const [meta,additional,chats]=await Promise.all([codexRows(this.root).catch(()=>[]),others(this.home).catch(()=>[]),local().catch(()=>[])]);
+    this.latestChats=chats;
     const sessions=new Map(),now=this.now();
     for(const row of [...meta,...additional]){
       const source=row.source||'codex';
@@ -206,12 +227,14 @@ export class LocalHud {
     const {config}=this.context();
     const now=this.now(),all=this.rows,visible=all.filter(x=>!config?.hud?.hiddenSources?.includes(x.source));
     const toView=({file,...row})=>row;
-    const current=visible.filter(r=>!config?.hud?.projectOnly||r.cwd&&config?.workspace&&!relative(config.workspace,r.cwd));
+    const current=visible.filter(r=>!config?.hud?.projectOnly||
+      (name==='hud_snapshot'?sameHudWorkspace(config?.workspace,r.cwd):
+        r.cwd&&config?.workspace&&!relative(config.workspace,r.cwd)));
     if(name==='hud_snapshot'){
       const providers=Object.entries(names).map(([id,name])=>({id,name,detected:true,
         enabled:!config?.hud?.hiddenSources?.includes(id),sessions:all.filter(r=>r.source===id).length})).filter(p=>p.sessions);
       const recent=current.filter(s=>s.state==='running'||now-date(s.updatedAt)<7*86400000).slice(0,160);
-      return {generatedAt:iso(now),sessions:recent.map(toView),providers,indexing:{complete:true},
+      return {[localPicoChats]:this.latestChats,generatedAt:iso(now),sessions:recent.map(toView),providers,indexing:{complete:true},
         quotas:config?.hud?.hiddenSources?.includes('codex')?[]:this.usage,settings:{agentMessages:true},
         statisticsRevision:current.length+'-'+current[0]?.updatedAt};
     }

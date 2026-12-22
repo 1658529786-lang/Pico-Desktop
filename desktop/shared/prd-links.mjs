@@ -94,7 +94,8 @@ function axureDocument(u){
     if(key==='id'){if(!/^[a-z0-9_-]{1,80}$/i.test(v))return;}
     else if(key==='p'){
       if(!v.trim()||v.length>300||/[\x00-\x1f\x7f<>\\?#=\u202a-\u202e\u2066-\u2069\ufffd]|^\/|\/{2}|^[a-z][a-z0-9+.-]*:/iu.test(v))return;
-    }else if(!['g','c','sc','hi'].includes(key)||!/^[01]$/.test(v))return;
+    }else if(key==='sc'){if(!/^[012]$/.test(v))return;}
+    else if(!['g','c','hi'].includes(key)||!/^[01]$/.test(v))return;
   }
   const page=args.get('p')||'',pageId=args.get('id')||'';
   if(page||pageId)return {type:'axure',link:u.href,page,pageId};

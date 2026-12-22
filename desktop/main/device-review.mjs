@@ -54,16 +54,49 @@ export function expandedReview(before,after){
     return '新增了测试范围或数据操作，请核对测试终端和本轮数据使用方式。';
   return '';
 }
+// A covered workbench may still be waiting for an explicit decision.
+// Keep its review controls current without activating or raising the window.
+const reviewing=new WeakSet();
+export function syncReviewPainting(contents,jobs){
+  if(!contents||contents.isDestroyed?.()||typeof contents.setBackgroundThrottling!=='function')return;
+  const needsPaint=Array.isArray(jobs)&&jobs.some(j=>!!j?.review&&!j.finished&&!j.pausing&&!j.stopping);
+  if(needsPaint===reviewing.has(contents))return;
+  try{
+    contents.setBackgroundThrottling(!needsPaint);
+    if(needsPaint)reviewing.add(contents);
+    else reviewing.delete(contents);
+  }catch{/* A renderer in teardown cannot interrupt an in-flight task. */}
+}
 export function normalizeDevices(ids){
   if(!valid(ids))throw Error('请重新选择可用的终端类型。');
   return devices.filter(id=>ids.includes(id)&&!(id==='phone'&&ids.some(x=>x==='ios'||x==='android')));
 }
 export const unionDevices=(...lists)=>normalizeDevices([...new Set(lists.flat())]);
+// A separate, explicit Desktop submit action can authorize this run's
+// QA Web review. Text in a PRD, a saved draft or a previous choice cannot.
+// The current restricted detail is a second kind of visible entry evidence.
+// It cannot add permission or authorize navigating to another record.
+export const readAccessGuide='仅限已明确获准的只读范围。用同一授权会话的可见登录身份、主体环境、完整站点和实际应用交叉核对。入口证据按当前现场二选一。已在对应受限业务页且唯一目标详情已打开，能核实该模块、已加载的真实业务内容和本单目标一致时，这一受限详情可证明当前查看入口，无需再展开侧栏或看到菜单选中态，保留原页就地核对。尚未进入时必须核实实际可用的具体子菜单和入口后再按派单导航。仅有标题、父菜单、空壳或历史记录均不够。无独立角色标签时仍须核实上述身份、权限和占用。身份不明、权限提示、目标冲突、用户占用或原单另有更严格要求时保留现场，不扩权。';
+export const webReadLimit='本次仅允许 QA Web 已授权会话和存量数据的只读查询、菜单导航与查看详情。禁止登录、切换账号、写入、造单、导出、下载、支付和外发。保留原页、用户草稿和弹层。无独立来源证据不反推。';
+export function webAtSubmit(input,plan,needs,context){
+  if(input?.webReadOnly!==true||input.registerOnly||input.id||input.draftId||input.recovery||
+    context?.saved||context?.following||!context?.desktopAvailable||
+    input.body?.environment!=='qa'||plan?.scope?.environment!=='qa'||
+    typeof input.body?.subject!=='string'||!input.body.subject.trim()||
+    input.body.subject.trim()!==plan.scope.subject||!idOk(plan.taskId)||
+    plan.picoStarter===1||plan.created!==true||plan.registered!==true||plan.dispatches?.length||
+    !Array.isArray(needs)||needs.length!==1||needs[0]!=='web'||
+    context.checkedNeeds?.some(n=>n!=='web')||plan.conflicts?.length||plan.missing?.length)return;
+  return {needs:['web'],detected:['web'],approvedQaOrders:false,connectDesktop:context.linkRequired===true,
+    webReadOnly:true,adjusted:false,note:webReadLimit,analysis:''};
+}
+
 export function savedSelection(data,id,scope){
   if(!data||!idOk(id)||data.version!==1||data.taskId!==id||data.subject!==(scope?.subject||'')||
     data.environment!==scope?.environment||!valid(data.needs)||!valid(data.detected)||typeof data.note!=='string'||data.note.length>1600||
     typeof data.analysis!=='string'||data.analysis.length>1200)return null;
-  return {needs:normalizeDevices(data.needs),detected:data.detected,adjusted:!!data.adjusted,note:data.note,analysis:data.analysis};
+  return {needs:normalizeDevices(data.needs),detected:data.detected,adjusted:!!data.adjusted,note:data.note,analysis:data.analysis,
+    ...(data.webReadOnly===true||data.note===webReadLimit?{webReadOnly:true}:{})};
 }
 export async function readSelection(cwd,id,scope){
   if(!idOk(id))return null;
@@ -78,7 +111,8 @@ export async function saveSelection(cwd,id,scope,choice){
   if(!idOk(id))throw Error('任务编号无效。');
   const dir=await localFolder(cwd,'outputs','tasks',id);
   const data={version:1,taskId:id,at:Date.now(),subject:scope?.subject||'',environment:scope?.environment,
-    needs:choice.needs,detected:choice.detected,adjusted:!!choice.adjusted,note:choice.note||'',analysis:choice.analysis||''};
+    needs:choice.needs,detected:choice.detected,adjusted:!!choice.adjusted,note:choice.note||'',analysis:choice.analysis||'',
+    ...(choice.webReadOnly===true&&{webReadOnly:true})};
   if(!savedSelection(data,id,scope))throw Error('设备选择无法验证，请重新核对。');
   await atomic(join(dir,deviceFile),JSON.stringify(data,null,2));
 }

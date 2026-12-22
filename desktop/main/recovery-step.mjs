@@ -8,7 +8,7 @@ const signals=new Set(['BUSY','NO_LINK','SITE_VERIFY','LOGIN','TRUST_PHONE','REB
   'BRIDGE_OFFLINE','WEB_TARGET_UNAVAILABLE','TAB_MISSING','LOGIN_PAGE','DEVICE_OFFLINE','DEVICE_BUSY','DEVICE_SERVICE','DEVICE_VIEW']);
 const failures=error=>[error?.code,error?.message].find(v=>signals.has(v))||'CHECK_FAILED';
 const human={
-  REBIND_EXTENSION:['WEB_EXTENSION','WEB_PAGE','WEB_SESSION'],SITE_VERIFY:['WEB_PAGE','WEB_SESSION'],
+  SITE_VERIFY:['WEB_PAGE','WEB_SESSION'],
   LOGIN:['MINI_ACCESS','MINI_RUNTIME'],TRUST_PHONE:['ANDROID_LINK','ANDROID_VIEW','IOS_LINK','IOS_VIEW']
 };
 const failed=(record,choice,result)=>{
@@ -22,11 +22,23 @@ export async function recoveryStep({options,issue,row,id,leadTurn,current,probe,
   const changed={method:'CHANGED'};
   const confirm=async()=>{active();const ok=await current();active();return ok;};
   const label=labelFor(issue.kind);
-  options.progress?.({phase:'test',step:'主会话排查'+label,
+  const extension=issue.kind==='WEB_EXTENSION';
+  options.progress?.({phase:'test',step:extension?'Pico 正在恢复原浏览器连接':'主会话排查'+label,
     note:'第 '+(record.round+1)+' 次排查'+(record.round?'，根据上次复验结果调整方案。':'，正在核对受阻步骤。')});
   let choice={};
   try{
     if(!await confirm())return changed;
+    // Extension availability has a deterministic probe. A fresh verified
+    // result is required before reattaching, even after earlier success.
+    if(extension){
+      choice={via:['REBIND','CHANNEL','WINDOW'][Math.min(record.round,2)]};
+      save(nextStep(record,choice,'INTERRUPTED'));
+      const result=await probe(choice.via,active);
+      if(!await confirm())return changed;
+      if(result?.verified===true&&result.method==='REBIND_EXTENSION')
+        return {verified:true,method:result.method,detail:nextStep(record,choice,'PROBE_OK')};
+      return failed(record,choice,result?.method==='REBIND_EXTENSION'?'BRIDGE_OFFLINE':signals.has(result?.method)?result.method:'NO_LINK');
+    }
     const answer=await leadTurn([
       'Pico · 按需环境排障。你是本任务原主会话，当前只处理一个已复现的兼容故障。',
       '原任务 '+id+'，派单 '+row.dispatchId+' 第 '+row.attempt+' 轮。'+
@@ -53,10 +65,7 @@ export async function recoveryStep({options,issue,row,id,leadTurn,current,probe,
     if(!await confirm())return changed;
     const method=signals.has(result?.method)?result.method:'CHECK_FAILED';
     if(result?.manual===true&&human[method]?.includes(issue.kind)){
-      // Distinguish a lost handle from an explicitly missing extension.
-      if(method!=='REBIND_EXTENSION'||record.history.some(r=>r.result==='BRIDGE_OFFLINE'))
-        return {manual:true,method,detail:nextStep(record,choice,method)};
-      return failed(record,choice,'BRIDGE_OFFLINE');
+      return {manual:true,method,detail:nextStep(record,choice,method)};
     }
     if(result?.verified===true){
       if(choice.via==='OBSERVE'&&(record.reentryFailed||record.history.some(r=>r.result==='WORKER_BLOCKED'))&&

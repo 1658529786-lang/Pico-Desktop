@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url';
 import {homedir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {open} from 'node:fs/promises';
+import {open,lstat} from 'node:fs/promises';
 import {codexEnvironment,codexPolicy} from './codex-run.mjs';
 import {connectCodex} from './codex-client.mjs';
 import {integration,cli} from './codex.mjs';
@@ -25,6 +25,13 @@ foreach($item in @($env:PICO_CHECK_FOLDER,$env:PICO_CHECK_FILE)){
   try{$name=$sid.Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]}catch{$name=''}
   if($name -match '^CodexSandbox(Offline|Online)(User)?$'){'sandbox'}else{'other'}
 }`;
+  if(process.platform==='darwin')return Promise.all([folder,file].map(async path=>{
+    try{
+      const row=await lstat(path);
+      if(row.isSymbolicLink())return 'link';
+      return row.uid===process.getuid()?'mine':row.uid===0?'admin':'other';
+    }catch(e){return e.code==='ENOENT'?'missing':'unknown';}
+  }));
   if(process.platform!=='win32')return ['unknown','unknown'];
   try{
     const {stdout}=await execute(powershell,['-NoProfile','-NonInteractive','-Command',script],{

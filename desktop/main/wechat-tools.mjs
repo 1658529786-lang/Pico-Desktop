@@ -18,6 +18,13 @@ export const wxSetup={
   name:wxName,size:214766464,sha:'36d84fd873c4d5c1e64c49b047b48f0f801e450c0deec494c27729487aa17a82',
   urls:['dldir1v6.qq.com','dldir1.qq.com'].map(host=>'https://'+host+'/WechatWebDev/release/be1ec64cf6184b0fa64091919793f068/'+wxName)
 };
+export const wechatMac=Object.freeze(Object.fromEntries([
+  ['arm64',358357626,'f8a251180de53f4994e73a1d91fb71a9a9fea2d663fedea0d5b9b3202b17daf3'],
+  ['x64',355077273,'3e786d70c009a69d879a524df3989be2ae249e69bbf2888a3c04a52ee9c769ec']
+].map(([arch,size,sha])=>{
+  const name='wechat_devtools_'+wechatVersion+'_darwin_'+arch+'.dmg';
+  return [arch,Object.freeze({name,size,sha,urls:Object.freeze(['https://dldir1.qq.com/WechatWebDev/release/be1ec64cf6184b0fa64091919793f068/'+name])})];
+})));
 export const unpacker={
   name:'7z2606-x64.msi',size:2003456,sha:'6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f',
   urls:['https://www.7-zip.org/a/7z2606-x64.msi','https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi']
@@ -28,10 +35,11 @@ const valid=async(file,profile,signal)=>{
   return !!(i?.isFile()&&i.nlink===1&&i.size===profile.size&&relative(file,await realpath(file))===''&&await shaFile(file,signal)===profile.sha);
 };
 export function validIde(dir){
+  if(process.platform==='darwin')return isPinnedIde(dir)&&existsSync(join(dir,'cli'));
   return isPinnedIde(dir)&&['node.exe','cli.js','wechatdevtools.exe'].every(f=>existsSync(join(dir,f)));
 }
 export async function verifiedDownload(folder,profile,signal,progress){
-  if(![wxSetup,unpacker].includes(profile))throw Error('仅可下载已核对的官方工具。');
+  if(![wxSetup,unpacker,...Object.values(wechatMac)].includes(profile))throw Error('仅可下载已核对的官方工具。');
   const path=join(folder,profile.name);
   if(await valid(path,profile,signal))return path;
   for(const url of profile.urls){
@@ -44,10 +52,10 @@ export async function verifiedDownload(folder,profile,signal,progress){
         const meta=await lstat(tmp).catch(()=>null);
         if(!meta||meta.size>profile.size)return;
         const current=Math.floor(100*meta.size/profile.size);
-        if(current!==percent)progress?.({step:'下载'+(profile===wxSetup?'微信开发者工具':'解包组件'),note:current+'% · '+Math.round(meta.size/1048576)+' MB / '+Math.round(profile.size/1048576)+' MB'});
+        if(current!==percent)progress?.({step:'下载'+(profile===unpacker?'解包组件':'微信开发者工具'),note:current+'% · '+Math.round(meta.size/1048576)+' MB / '+Math.round(profile.size/1048576)+' MB'});
         percent=current;
       },800);
-      await cmd(system('curl.exe'),['-q','--fail','--silent','--show-error','--location','--max-redirs','4',
+      await cmd(process.platform==='darwin'?'/usr/bin/curl':system('curl.exe'),['-q','--fail','--silent','--show-error','--location','--max-redirs','4',
         '--proto','=https','--proto-redir','=https','--max-filesize',String(profile.size),'--connect-timeout','16',
         '--speed-limit','1024','--speed-time','45','--max-time','600','--output',tmp,url],opts(signal,610000));
       if(!await valid(tmp,profile,signal))continue;
@@ -73,13 +81,60 @@ async function portable7z(temp,msi,signal){
   }
   return join(temp,'7z.exe');
 }
+export function managedWechat(root,platform=process.platform){
+  const base=join(root,'本地数据','wechat',wechatVersion);
+  return platform==='darwin'?join(base,'wechatwebdevtools.app','Contents','MacOS'):base;
+}
+async function macIde({home,progress,signal,download,authorize}){
+  const bin=managedWechat(home),target=dirname(dirname(bin)),profile=wechatMac[process.arch];
+  if(!profile)throw Error('此 Mac 的芯片暂不支持微信开发者工具。');
+  if(await authorize?.({version:wechatVersion,size:profile.size,path:target,platform:'darwin',arch:process.arch})!==true){
+    signal?.throwIfAborted();
+    throw Object.assign(Error('未授权下载微信开发者工具。暂缓小程序测试，其他测试可继续。'),{code:'DECLINED'});
+  }
+  signal?.throwIfAborted();
+  const folder=await localFolder(home,'本地数据','wechat',wechatVersion);
+  if(validIde(bin))return bin;
+  if(existsSync(target))throw Error('本机已有同名工具，已保留原版本。请在偏好设置核对路径。');
+  const image=await download(folder,profile,signal,progress);
+  if(!await valid(image,profile,signal))throw Error('Mac 微信开发者工具安装包未通过校验。');
+  const tmp=await mkdtemp(join(folder,'.wx-')),mount=join(tmp,'volume'),stage=join(tmp,'wechatwebdevtools.app');
+  let detached=false;
+  try{
+    progress({step:'正在检查微信开发者工具',note:'校验腾讯安装包和应用签名'});
+    await mkdir(mount);
+    await cmd('/usr/bin/hdiutil',['attach','-readonly','-nobrowse','-noautoopen','-mountpoint',mount,image],opts(signal,100000));
+    try{
+      const src=join(mount,'wechatwebdevtools.app');
+      if(!(await lstat(src)).isDirectory()||relative(src,await realpath(src)))throw Error('安装包中的应用路径无效。');
+      await cmd('/usr/bin/codesign',['--verify','--deep','--strict',src],opts(signal,120000));
+      await cmd('/usr/sbin/spctl',['--assess','--type','execute',src],opts(signal,120000));
+      await cmd('/usr/bin/ditto',[src,stage],opts(signal,240000));
+    }finally{
+      await cmd('/usr/bin/hdiutil',['detach',mount],opts(undefined,45000));
+      detached=true;
+    }
+    if(!validIde(join(stage,'Contents','MacOS')))throw Error('微信开发者工具版本或 CLI 不符合项目要求。');
+    await cmd('/usr/bin/codesign',['--verify','--deep','--strict',stage],opts(signal,120000));
+    signal?.throwIfAborted();
+    if(existsSync(target))throw Error('已保留准备期间安装的其他版本。');
+    await rename(stage,target);
+    if(image===join(folder,profile.name))await rm(image,{force:true}).catch(()=>{});
+    return bin;
+  }finally{
+    // Never recursively remove a mounted image, even if mounting was interrupted.
+    if(detached&&dirname(tmp)===folder&&await realpath(tmp).catch(()=>null)===tmp)
+      await rm(tmp,{recursive:true,force:true}).catch(()=>{});
+  }
+}
 export async function prepareIde({home,preferred,signal,progress=()=>{},authorize,discover=discoverWechat,download=verifiedDownload}){
   if(preferred&&validIde(preferred))return preferred;
-  const builtIn=join(home,'本地数据','wechat',wechatVersion);
+  const builtIn=managedWechat(home);
   if(validIde(builtIn))return builtIn;
   const found=await discover();
   if(validIde(found))return found;
   signal?.throwIfAborted();
+  if(process.platform==='darwin')return macIde({home,progress,signal,download,authorize});
   if(await authorize?.({version:wechatVersion,size:wxSetup.size+unpacker.size,path:builtIn})!==true){
     signal?.throwIfAborted();
     throw Object.assign(Error('未授权下载微信开发者工具。本次暂缓小程序，可继续其他测试。'),{code:'DECLINED'});

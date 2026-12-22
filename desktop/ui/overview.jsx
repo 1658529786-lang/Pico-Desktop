@@ -1,6 +1,8 @@
+import {Upstream} from './upstream.jsx';
+import {overviewRequirements} from '../shared/requirements.mjs';
 import React,{useState,useEffect,useMemo,useRef} from 'react';
-import {Activity,AlarmClock,ArrowDownRight,ArrowLeftRight,ArrowRight,ArrowUpRight,CheckCircle2,ChevronRight,CircleAlert,CircleCheck,Clock3,Command,Copy,Cpu,FilePlus2,FolderOpen,Layers3,ListChecks,MonitorSmartphone,PanelRight,PauseCircle,Phone,Pin,PinOff,Play,Plus,Radio,RefreshCw,ScanLine,Smartphone,Sparkles,SquareTerminal,Timer,Unplug,Waypoints,Zap} from 'lucide-react';
-import {api,win,cn,useApp,format,short,percent,fmtTime,ago,elapsed,envNames,active,activeTask,channel,labelStatus,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Bar,Ring,Provider,useRequest,AppLogo} from './core.jsx';
+import {Activity,AlarmClock,ArrowDownRight,ArrowLeftRight,ArrowRight,ArrowUpRight,CheckCircle2,ChevronRight,CircleAlert,CircleCheck,Clock3,Command,Copy,Cpu,FilePlus2,FolderOpen,Layers3,ListChecks,MonitorSmartphone,PanelRight,PanelTop,PauseCircle,Phone,Pin,PinOff,Play,Plus,Radio,RefreshCw,ScanLine,Smartphone,Sparkles,SquareTerminal,Timer,Unplug,Waypoints,Zap} from 'lucide-react';
+import {api,win,cn,useApp,format,short,percent,fmtTime,ago,elapsed,envNames,active,channel,labelStatus,tone,Dot,Status,Spinner,Btn,Card,CardTitle,Page,Empty,Note,Tabs,Bar,Ring,Provider,useRequest,AppLogo} from './core.jsx';
 import {executing,progressState,needsAction} from './task-progress.mjs';
 
 export function TaskAvatar({task,size=34}){
@@ -32,10 +34,11 @@ export function TaskRows({items,compact=false}){
     const status=progressState(t),action=needsAction(t);
     const detail=(action||executing(t)||status==='waiting')&&t.step!==labelStatus(status)&&t.step;
     const summary=options.some(o=>o.mode!=='retry')?'等待手动登录':detail||t.kind;
-    const row=<button key={t.id} className="task-row" onClick={()=>t.runningCase?open('job',{id:t.runningCase}):open('task',{id:t.id})}>
+    const row=<button key={t.id} className="task-row" onClick={()=>t.displayJob||t.runningCase?open('job',{id:t.displayJob||t.runningCase}):open('task',{id:t.id})}>
       <TaskAvatar task={t}/><div className="grow"><strong title={t.title} className="ellipsis">{t.id===state.config.pinnedTask&&<Pin className="mint" size={12}/>} {t.title===t.id?t.kind:t.title}</strong>
       <div className="sub ellipsis"><Scope task={t}/>{(!compact||action)&&<> · <span title={summary} className={action?'amber':''}>{summary}</span></>}</div></div>
       {!compact&&<div className="row-progress"><Bar value={p} color={tone(t.status)} indeterminate={p===null&&active(t)}/><small>{p===null?'—':t.done+' / '+t.total}</small></div>}
+      {compact&&t.roundCount>1&&<span className="requirement-count">共 {t.roundCount} 轮</span>}
       <Status value={status}/><time title={fmtTime(t.at,true)}>{ago(t.at)}</time>{!showResume&&<ChevronRight className="end-chevron" size={15}/>}</button>;
     return showResume?<div key={t.id} className="job-item">{row}<div className="task-actions">
       <ContinueCase small task={t} option={options.length===1?options[0]:null}/></div></div>:row;
@@ -87,15 +90,17 @@ export function ProviderSummary({limit=6}){
     </div>;
   })}</div>;
 }
-export function OverviewStats(){
-  const {state:s,go,open}=useApp();
-  const rows=s.tasks,online=s.devices.filter(d=>d.online).length;
-  const work=rows.filter(executing).length+s.jobs.filter(j=>active(j)&&progressState(j)!=='waiting'&&!j.daemon&&!rows.some(t=>t.id===j.taskId&&executing(t))).length;
-  const waiting=rows.filter(t=>['queued','waiting','stale'].includes(progressState(t))).length;
-  const agents=s.agent.sessions.filter(a=>a.state==='running').length;
+export function OverviewStats({rows,showGateway}){
+  const {state:s,go}=useApp();
+  const online=s.devices.filter(d=>d.online).length;
+  const gatewayRuns=!rows.length&&s.upstream?.running||0;
+  const work=gatewayRuns+rows.filter(executing).length+s.jobs.filter(j=>active(j)&&progressState(j)!=='waiting'&&!j.daemon&&!j.review&&
+    !['codexTest','intake','run'].includes(j.type)&&!rows.some(t=>t.id===j.taskId&&executing(t))).length;
+  const gatewayWait=Math.max(0,(!rows.length&&s.upstream?.active||0)-gatewayRuns);
+  const waiting=rows.filter(t=>['queued','waiting','stale'].includes(progressState(t))).length+gatewayWait;
   return <Card className="metrics">{[
-    [ListChecks,'执行中',work,'mint',()=>go('tasks',{filter:'live'})],
-    [Clock3,'排队与等待',waiting,'amber',()=>go('tasks',{filter:'waiting'})],
+    [ListChecks,'执行中',work,'mint',()=>gatewayRuns&&showGateway?showGateway():go('tasks',{filter:'live'})],
+    [Clock3,'排队与等待',waiting,'amber',()=>gatewayWait&&showGateway?showGateway():go('tasks',{filter:'waiting'})],
     [Smartphone,'在线设备',s.deviceTime?online:null,'blue',()=>go('system')],
     [Cpu,'相关进程',s.processTime?s.processes.length:null,'violet',()=>go('system',{tab:'process'})]
   ].map(([Icon,title,n,color,click],i)=><button key={title} className="metric" onClick={click}>
@@ -103,9 +108,16 @@ export function OverviewStats(){
     <div className="flexcol"><span>{title}</span><strong>{n===null?'—':n}</strong></div>
     <ChevronRight size={15} className="metric-arrow"/></button>)}</Card>;
 }
-function FocusTask(){
+function FocusTask({task:t,showGateway}){
   const {state:s,open,go,pref}=useApp();
-  const t=activeTask(s),pct=percent(t),color=tone(t?.status);
+  const pct=percent(t),color=tone(t?.status);
+  const details=()=>t.displayJob?open('job',{id:t.displayJob}):open('task',{id:t.id});
+  if(!t&&s.upstream?.total)return <Card className="focus onboard">
+    <div className="card-title"><span className="mint"><Radio size={16}/></span><h3>上游需求</h3></div>
+    <h2>已接收 {s.upstream.total} 项提测</h2>
+    <p>{s.upstream.active?'有 '+s.upstream.active+' 项尚未完成。可在上游接入中查看轮次、执行条件和回调状态。':'当前没有等待执行的上游需求。'}</p>
+    <div className="actions"><Btn small onClick={showGateway}>查看接入状态</Btn><Btn small ghost onClick={()=>open('intake')}>手动提测</Btn></div>
+  </Card>;
   if(!t)return <Card className="focus onboard">
     <div className="welcome-art" aria-hidden="true"><div className="orbit orbit-a"></div><div className="orbit orbit-b"></div><div className="orbit orbit-c"></div><AppLogo size={53}/><div className="float float-a"><Smartphone size={17}/></div><div className="float float-b"><ListChecks size={19}/></div><div className="float float-c"><SquareTerminal size={15}/></div></div>
     <div className="card-title"><span className="mint"><Radio size={16}/></span><h3>任务进度</h3></div>
@@ -115,34 +127,37 @@ function FocusTask(){
   const pinned=t.id===s.config.pinnedTask;
   const count=t.total?t.done+' / '+t.total+' '+t.unit:'尚无可计算的进度';
   return <Card className="focus">
-    <div className="card-title"><Dot kind={color} pulse={active(t)}/><h3>{pinned?'固定任务':active(t)?'当前任务':'最近任务'}</h3><span className="spacer"/>
-    <Btn small ghost icon={pinned?PinOff:Pin} title={pinned?'取消固定':'固定到 Pico HUD'} onClick={()=>pref({pinnedTask:pinned?'':t.id})}/></div>
-    <button className="focus-body" onClick={()=>open('task',{id:t.id})}>
+    <div className="card-title"><Dot kind={color} pulse={active(t)}/><h3>{pinned?'固定需求':active(t)?'当前需求':needsAction(t)?'待处理需求':'最近任务'}</h3>{t.roundCount>1&&<span className="requirement-count">共 {t.roundCount} 轮</span>}<span className="spacer"/>
+    {!t.displayJob&&<Btn small ghost icon={pinned?PinOff:Pin} title={pinned?'取消固定':'固定到 Pico HUD'} onClick={()=>pref({pinnedTask:pinned?'':t.id})}/>}</div>
+    <button className="focus-body" onClick={details}>
       <div className="grow"><h2 className="ellipsis" title={t.title}>{t.title===t.id?t.kind:t.title}</h2>
       <div className="row"><Status value={progressState(t)}/><Scope task={t} full/></div>
       <div className="focus-step"><span className="ellipsis" title={t.step}>{t.step}</span></div></div>
       <Ring value={pct} color={color} size={83} stroke={6} busy={pct==null&&active(t)}><b>{pct===null?'—':pct}<small>{pct===null?'':'%'}</small></b></Ring>
     </button><div className="focus-foot"><span>{count}</span>{t.receipts>0&&<span> · {t.receipts} 份回执</span>}<span className="spacer"/>
-      <button className="link accent" onClick={()=>open('task',{id:t.id})}>查看详情 <ArrowUpRight size={14}/></button></div>
+      <button className="link accent" onClick={details}>{t.displayJob?'查看进度':t.roundCount>1?'详情与历史':'查看详情'} <ArrowUpRight size={14}/></button></div>
   </Card>;
 }
 export function Overview(){
   const {state:s,go,open,act}=useApp(),[range,setRange]=useState('24h');
   const stats=useStats(range);
-  const sessions=[...s.agent.sessions].sort((a,b)=>Number(b.state==='running')-Number(a.state==='running')).slice(0,4);
-  const recent=[...s.tasks].sort((a,b)=>b.at-a.at).slice(0,5);
-  return <Page title="运行概览" className="overview" extra={<>
+  const [gatewayOpen,setGatewayOpen]=useState(false);
+  const showGateway=()=>{setGatewayOpen(true);requestAnimationFrame(()=>document.querySelector('.gateway-head')?.scrollIntoView({block:'nearest'}));};
+  const {requirements,focus,recent,sessions,count}=overviewRequirements(s);
+  return <Page title="运行概览" subtitle={count>0?'共 '+count+' 项需求，同一需求的提测记录已合并。':undefined} className="overview" extra={<>
+    {s.config.overlay&&<Btn icon={PanelTop} aria-label="展开或收起灵动岛" title="展开或收起灵动岛" onClick={()=>win('toggle-island')}/>}
     <Btn icon={SquareTerminal} onClick={()=>open('codex',{})}>Codex 连接</Btn><Btn icon={Plus} primary onClick={()=>open('intake')}>新建提测</Btn></>}>
     {s.projectError&&<Note kind="amber">{s.projectError}</Note>}
     {(s.link?.stale||s.link?.error)&&<Note kind="amber"><div>{s.link.error||'Codex 接入仍指向旧位置。请更新路径，重新载入当前项目。'} <button className="link" onClick={()=>open('codex',{})}>连接管理 <ArrowUpRight size={13}/></button></div></Note>}
     {s.migration?.missing?.length>0&&<Note kind="amber"><div>请核对本机的{s.migration.missing.join('、')}。 <button className="link" onClick={()=>go('settings')}>偏好设置 <ArrowUpRight size={13}/></button></div></Note>}
-    <OverviewStats/>
+    <OverviewStats rows={requirements} showGateway={showGateway}/>
+    <Upstream expanded={gatewayOpen} setExpanded={setGatewayOpen}/>
     <div className="overview-grid">
       <div className="col">
-        <FocusTask/>
-        <Card className="recent-card"><CardTitle more="查看全部" onMore={()=>go('tasks')}>最近任务</CardTitle>
+        <FocusTask task={focus} showGateway={showGateway}/>
+        {(recent.length>0||!focus&&!s.upstream?.total)&&<Card className="recent-card"><CardTitle count={focus?count-1:undefined} more="查看全部" onMore={()=>go('tasks')}>{focus?'其他近期需求':'最近任务'}</CardTitle>
           {recent.length?<TaskRows items={recent} compact/>:<Empty icon={Layers3} title="暂无任务记录" desc="已有项目可以在设置中切换工作目录。"><Btn small icon={FolderOpen} onClick={()=>go('settings',{tab:'workspace'})}>选择已有项目</Btn></Empty>}
-        </Card>
+        </Card>}
       </div>
       <div className="col">
         {s.agent.online?<Card className="usage-card">
@@ -152,10 +167,10 @@ export function Overview(){
           <ProviderSummary limit={4}/>
         </Card>:<Card><CardTitle>Pico HUD</CardTitle><Empty title={s.config.agentHud?(s.agent.connecting?'正在读取会话':'本机会话暂不可用'):'Pico HUD 未启用'} icon={Activity} desc={s.agent.message||'可在 HUD 设置中开启本机会话，查看额度和用量。'}>
           <Btn small busy={!!s.agent.connecting} icon={ArrowUpRight} onClick={()=>s.config.agentHud?act('agent.reconnect'):go('agents',{tab:'display'})}>{s.config.agentHud?(s.agent.connecting?'读取中…':'刷新会话'):'打开设置'}</Btn></Empty></Card>}
-        <Card className="sessions-card"><CardTitle more="会话中心" onMore={()=>go('agents')}>近期会话</CardTitle>
+        <Card className="sessions-card"><CardTitle more="会话中心" onMore={()=>go('agents')}>其他会话</CardTitle>
           {sessions.length?<div className="session-rows">{sessions.map(row=><button key={row.id} onClick={()=>open('session',{session:row})}>
             <Provider id={row.source} size={16}/><span className="ellipsis grow" title={row.name}>{row.name}</span>{row.state==='running'&&<Dot/>}<span>{short(row.tokens)}</span></button>)}</div>:
-          <Empty compact icon={SquareTerminal} title="没有可展示的会话" desc="连接 Agent 并发起对话后，这里会自动更新。"/>}
+          <Empty compact icon={SquareTerminal} title="暂无其他会话" desc="提测相关的会话已归入对应需求。"/>}
         </Card>
       </div>
     </div>

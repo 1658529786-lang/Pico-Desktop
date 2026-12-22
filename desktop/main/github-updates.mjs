@@ -1,5 +1,6 @@
 // The public update channel never calls Git, a credential helper, or the team service.
 import https from 'node:https';
+import {macFile,macManifest} from './mac-feed.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {repository,releasePage,manifestName,installerName,fullInstallerName,isVersion} from './release.mjs';
 
@@ -57,14 +58,21 @@ async function read(res,limit,signal,exact=true){
   }finally{res.destroy();}
 }
 export class PublicReader {
-  constructor(request=get){this.request=request;this.links=new Map();}
+  constructor(request=get,arch=''){
+    this.request=request;this.links=new Map();this.arch=arch;
+    this.catalog=arch?macManifest(arch):manifestName;
+  }
   async open({version,file,range,signal}){
-    const latest=file===manifestName&&!version;
-    if(!latest&&(!isVersion(version)||![installerName(version),fullInstallerName(version)].includes(file)))fail();
-    const link=latest?releasePage+'/download/'+manifestName:origin+version+'/'+file;
+    const latest=file===this.catalog&&!version;
+    if(!latest){
+      if(!isVersion(version))fail();
+      const names=this.arch?[macFile(version,this.arch),macFile(version,this.arch)+'.blocks.json']:[installerName(version),fullInstallerName(version)];
+      if(!names.includes(file))fail();
+    }
+    const link=latest?releasePage+'/download/'+this.catalog:origin+version+'/'+file;
     const cached=!latest&&this.links.get(link);
     let url=cached||new URL(link);
-    const headers={'User-Agent':'Pico-Windows-Update','Accept':'application/octet-stream','Accept-Encoding':'identity','Cache-Control':'no-cache'};
+    const headers={'User-Agent':this.arch?'Pico-macOS-Update':'Pico-Windows-Update','Accept':'application/octet-stream','Accept-Encoding':'identity','Cache-Control':'no-cache'};
     if(range)headers.Range='bytes='+range.start+'-'+(range.start+range.length-1);
     for(let i=0;i<6;i++){
       signal?.throwIfAborted();
@@ -76,7 +84,7 @@ export class PublicReader {
           const next=URL.parse(res.headers.location||'',url);
           if(!next)fail();
           if(latest&&url.hostname==='github.com'&&next.href.startsWith(origin)&&
-             next.href.endsWith('/'+manifestName)&&isVersion(next.href.slice(origin.length,-manifestName.length-1))){
+             next.href.endsWith('/'+this.catalog)&&isVersion(next.href.slice(origin.length,-this.catalog.length-1))){
             url=next;
           }else url=redirectUrl(next.href);
           continue;
@@ -96,17 +104,27 @@ export class PublicReader {
     fail();
   }
   async document(signal){
-    const body=await retry(async()=>read(await this.open({file:manifestName,signal}),8192,signal,false),signal);
+    const body=await retry(async()=>read(await this.open({file:this.catalog,signal}),8192,signal,false),signal);
     try{return JSON.parse(body.toString('utf8'));}catch{throw Error('无法读取更新清单。');}
   }
   async download(meta,signal,start){
     const {file,version,size}=meta;
-    if(!Number.isSafeInteger(start)||start<0||start>=size||size>8*1024**2||file!==installerName(version))fail();
+    if(!isVersion(version)||!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(size)||start>=size||
+       size>(this.arch?2147483647:8*1024**2)||file!==(this.arch?macFile(version,this.arch):installerName(version)))fail();
     const stream=await retry(()=>this.open({version,file,signal,range:start?{start,length:size-start,total:size}:null}),signal);
     if(stream.headers['content-length']!==undefined&&Number(stream.headers['content-length'])!==size-start){
       stream.destroy();throw Error('更新程序大小不符合签名记录。');
     }
     return {stream,start};
+  }
+  async macIndex({version,file},signal){
+    if(!this.arch||file!==macFile(version,this.arch))fail();
+    return retry(async()=>read(await this.open({version,file:file+'.blocks.json',signal}),1024**2,signal,false),signal);
+  }
+  async macRange({version,file,size:total},start,length,signal){
+    if(!this.arch||file!==macFile(version,this.arch)||![start,length,total].every(Number.isSafeInteger)||start<0||length<1||
+       length>4*1024**2||start+length>total||total>2147483647)fail();
+    return retry(async()=>read(await this.open({version,file,signal,range:{start,length,total}}),length,signal),signal);
   }
   async range(version,total,start,length,signal){
     if(!isVersion(version)||![start,total,length].every(Number.isSafeInteger)||start<1||length<1||

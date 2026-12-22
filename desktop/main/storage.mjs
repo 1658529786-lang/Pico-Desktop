@@ -2,6 +2,7 @@
 // owns Pico data, independent of the application drive and Electron's lock.
 import {join,dirname,basename,relative,resolve,isAbsolute} from 'node:path';
 import {createReadStream,constants} from 'node:fs';
+import {homedir} from 'node:os';
 import {copyFile,lstat,readFile,readdir,mkdir,rename,realpath,statfs,writeFile,mkdtempDisposable,utimes} from 'node:fs/promises';
 import {createHash,randomUUID} from 'node:crypto';
 import {atomic,inside,hash,backupSettings,readJson} from './config.mjs';
@@ -9,7 +10,7 @@ import {spec} from '../shared/schema.mjs';
 
 const marker='.pico-data.json',location='pico-location.json',inactive='.pico-inactive.json';
 const uuid=id=>typeof id==='string'&&/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id);
-export const defaultHome=(env=process.env)=>join(env.LOCALAPPDATA||env.APPDATA,'Pico','user');
+export const defaultHome=(env=process.env)=>join(process.platform==='darwin'?join(env.HOME||homedir(),'Library','Application Support'):env.LOCALAPPDATA||env.APPDATA||homedir(),'Pico','user');
 export const projectAt=home=>join(home,'项目','app自动化');
 const same=(a,b)=>relative(a,b)==='';
 const optional=err=>{if(err.code!=='ENOENT')throw err;return null;};
@@ -82,7 +83,7 @@ export async function chooseLocation({boot,state,selected,installation,workspace
   return {...publicPlan(path),id:randomUUID()};
 }
 const stable=(s)=>[s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs].join('/');
-const owned=name=>['项目','团队知识库','pico-team','team-project.git','设备授权','recovery','updates','settings.json','updates.json','wda-approved.json','本地数据','后台提测'].includes(name)||
+const owned=name=>['项目','团队知识库','pico-team','team-project.git','设备授权','recovery','updates','settings.json','updates.json','wda-approved.json','本地数据','后台提测','upstream'].includes(name)||
     /^devices-[a-f0-9]{16}\.json$/.test(name);
 async function snapshot(root,legacy){
   const files=new Map(),dirs=[],dates=new Map();
@@ -157,6 +158,19 @@ async function relocateOptions(stage,source,target){
     const history=p=>'devices-'+hash(p).slice(0,16)+'.json';
     const old=join(stage,history(previous)),next=join(stage,history(opts.workspace));
     if(await lstat(old).catch(optional)&&!(await lstat(next).catch(optional)))await copyFile(old,next,constants.COPYFILE_EXCL);
+  }
+  const gateway=join(stage,'upstream','pico.config.json');
+  if(await lstat(gateway).catch(optional)){
+    const raw=await readJson(gateway);
+    const update=(obj,keys)=>{for(const key of keys)if(typeof obj?.[key]==='string'&&isAbsolute(obj[key]))obj[key]=move(obj[key]);};
+    update(raw,['database']);
+    update(raw?.listen?.tls,['key','cert']);
+    for(const project of raw.projects||[]){
+      update(project,['workspace','teamRoot','queue','exchange','deployments']);
+      update(project.publication,['directory']);
+      update(project.axure,['workspace','picoHome']);
+    }
+    await atomic(gateway,JSON.stringify(raw,null,2));
   }
   await backupSettings(stage);
   await atomic(settings,JSON.stringify(doc,null,2));

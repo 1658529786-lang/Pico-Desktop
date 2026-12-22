@@ -9,15 +9,18 @@ import {dirname,join,resolve} from 'node:path';
 import {readFileSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {Studio} from './studio.mjs';
+import {syncReviewPainting} from './device-review.mjs';
 import {scrub} from './config.mjs';
-import {addMaterials} from './materials.mjs';
+import {addMaterials,fileFilters} from './materials.mjs';
+import {FinderInbox,nativeWindow,macMenu,dockMenu,dockState} from './mac-desktop.mjs';
 import {installHandoff} from './install-handoff.mjs';
 
 const base=fileURLToPath(new URL('..',import.meta.url));
-const rt=resolve(base,'../../rt'),template=join(base,'template');
+const mac=process.platform==='darwin';
+const rt=resolve(base,mac?'../rt':'../../rt'),template=join(base,'template');
 const html=join(base,'ui','index.html'),preload=join(base,'main/preload.cjs');
 const asset=name=>join(base,'assets',name);
-const normalHome=join(process.env.LOCALAPPDATA||app.getPath('appData'),'Pico','user');
+const normalHome=join(mac?app.getPath('appData'):process.env.LOCALAPPDATA||app.getPath('appData'),'Pico','user');
 const home=app.commandLine.getSwitchValue('user-data-dir')||normalHome;
 const customHome=resolve(home).toLowerCase()!==resolve(normalHome).toLowerCase();
 function isTestInstall(){
@@ -30,11 +33,47 @@ mkdirSync(home,{recursive:true});
 if(process.platform==='win32')process.chdir(home);
 const installGate=installHandoff();
 app.setPath('userData',home);
-app.setAppUserModelId(picoAppId);
+if(!mac)app.setAppUserModelId(picoAppId);
 app.setName('Pico');
 if(installGate.active()||!app.requestSingleInstanceLock()){app.exit(0);}
 app.on('will-quit',()=>installGate.close());
-let main,mini,tray,studio,closing=false,ready=false,quitting=false,expanded=false,anchor=null,drag=null,projectRows=1;
+let main,mini,tray,studio,closing=false,ready=false,quitting=false,expanded=false,anchor=null,drag=null,projectRows=1,sessionRows;
+const finder=mac?new FinderInbox():null;
+let inboxIssue='',dockKey='',choosing=false;
+function acceptFiles(files){
+  if(closing||studio?.installing)return;
+  try{finder.enqueue(files);}
+  catch(e){inboxIssue=e.message;}
+  if(ready){
+    showMain();
+    studio.notify();
+    if(inboxIssue){
+      void dialog.showMessageBox(main,{type:'info',message:inboxIssue,buttons:['知道了']});
+      inboxIssue='';
+    }
+  }
+}
+if(mac)app.on('open-file',(e,file)=>{e.preventDefault();acceptFiles([file]);});
+function nativeRoute(route){
+  if(!closing&&!studio?.installing)showMain({...route,native:true});
+}
+async function chooseFiles(){
+  if(!ready||!studio.config||choosing||closing||studio.installing)return;
+  choosing=true;
+  const config=studio.config;
+  try{
+    showMain();
+    const result=await dialog.showOpenDialog(main,{title:'添加需求文档',properties:['openFile','multiSelections'],filters:fileFilters});
+    if(!result.canceled&&result.filePaths.length&&config===studio.config)acceptFiles(result.filePaths);
+  }finally{choosing=false;}
+}
+function macDock(state){
+  if(!mac||!app.dock||closing)return;
+  const status=dockState(state),key=JSON.stringify(status);
+  if(key===dockKey)return;
+  app.dock.setMenu(Menu.buildFromTemplate(dockMenu(status,nativeRoute,chooseFiles)));
+  app.dock.setBadge(status.badge);dockKey=key;
+}
 const isolated=process.env.QAH_NO_FOCUS==='1'&&customHome;
 const navigation=new DesktopNavigation({
   read:()=>!closing&&ready&&studio.snapshot(),
@@ -59,7 +98,7 @@ const geomPath=join(home,'windows.json');
 let geom={};try{geom=JSON.parse(readFileSync(geomPath,'utf8'));}catch{}
 const isRect=x=>x&&['x','y','width','height'].every(k=>Number.isFinite(x[k]));
 function saveGeometry(){
-  if(main&&!main.isDestroyed()&&!main.isMaximized()&&!main.isMinimized())geom.main=main.getBounds();
+  if(main&&!main.isDestroyed()&&!main.isMaximized()&&!main.isMinimized()&&(!mac||!main.isFullScreen()))geom.main=main.getBounds();
   if(anchor)geom.mini=anchor;
   try{writeFileSync(geomPath,JSON.stringify(geom));}catch{}
 }
@@ -74,7 +113,7 @@ function bounds(){
     y:clamp(r.y??Math.round(a.y+(a.height-height)/2),a.y,a.y+a.height-height)};
 }
 function miniBounds(wide=false){
-  const shape=islandShape(studio.config,wide,projectRows);
+  const shape=islandShape(studio.config,wide,projectRows,sessionRows);
   const a=isRect(anchor||geom.mini)?anchor||geom.mini:null;
   const area=isRect(a)?screen.getDisplayMatching(a).workArea:screen.getPrimaryDisplay().workArea;
   const width=Math.min(shape.width,area.width),height=Math.min(shape.height,Math.max(1,area.height-12));
@@ -134,7 +173,7 @@ function send(window,channel,data){if(window&&!window.isDestroyed()&&!window.web
 function createMain(){
   const r=bounds();
   main=new BrowserWindow({...r,minWidth:Math.min(940,r.width),minHeight:Math.min(640,r.height),backgroundColor:'#171719',
-    show:false,frame:false,autoHideMenuBar:true,icon:asset('icon.ico'),title:'Pico',webPreferences});
+    show:false,...(mac?nativeWindow:{frame:false,autoHideMenuBar:true}),icon:asset(mac?'tray.png':'icon.ico'),title:'Pico',webPreferences});
   restrict(main);
   islandReady=false;requested=false;
   main.webContents.setWindowOpenHandler(permitIsland);
@@ -187,6 +226,7 @@ function linkIsland(w,{url}){
   requested=false;
   if(url!==islandURL||!studio?.config?.overlay||closing||mini&&!mini.isDestroyed()){w.destroy();return;}
   mini=w;restrict(w);
+  if(mac)mini.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true});
   w.on('closed',()=>{if(w===mini){mini=null;miniFrame=null;drag=null;expanded=false;flight.destroy();}});
   w.once('ready-to-show',()=>{
     if(mini!==w||w.isDestroyed()||closing)return;
@@ -241,7 +281,13 @@ function applyDisplay() {
     if(!mini||mini.isDestroyed())createMini();else styleIsland();
   }else if(mini&&!mini.isDestroyed()){saveGeometry();mini.destroy();}
   if(!tray)return;
-  const open=route=>()=>showMain({page:route});
+  const open=route=>()=>mac?nativeRoute({page:route}):showMain({page:route});
+  if(mac){
+    Menu.setApplicationMenu(Menu.buildFromTemplate(macMenu({open:nativeRoute,choose:chooseFiles,
+      configured:!!c,overlay:!!c?.overlay,close:()=>main?.close(),quit:()=>void requestQuit(),minimize:minimizeToIsland,
+      full:()=>{showMain();main.setFullScreen(!main.isFullScreen());},toggle:()=>toggleMini()})));
+    macDock(studio.snapshot());
+  }
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:'打开 Pico',click:open('overview')},{label:'新建提测',click:open('intake'),enabled:!!c},
     {label:'任务中心',click:open('tasks'),enabled:!!c},{type:'separator'},
@@ -253,12 +299,15 @@ function applyDisplay() {
 }
 function emit(state){
   if(!ready||closing)return;
+  if(mac)macDock(state);
   if(tray)tray.setToolTip('Pico · '+state.devices.filter(x=>x.online).length+' 台在线 · '+state.tasks.filter(t=>t.status==='running').length+' 个任务执行中');
   const island=islandState(state);
-  if(projectRows!==island.projects.length){
+  if(projectRows!==island.projects.length||sessionRows!==island.sessions.length){
     projectRows=island.projects.length;
+    sessionRows=island.sessions.length;
     if(expanded)setWide(true);
   }
+  if(main&&!main.isDestroyed())syncReviewPainting(main.webContents,state.jobs);
   send(main,'state',state);send(mini,'state',island);
   navigation.flush(state);
   center.update(state,island,!!main?.isFocused(),!main?.isVisible()||main.isMinimized());
@@ -280,7 +329,7 @@ async function requestQuit() {
     if(studio.jobs.active.length){quitting=false;showMain();return;}
   }
   closing=true;flight.cancel();flight.destroy();saveGeometry();
-  await Promise.race([studio?.close(),new Promise(r=>setTimeout(r,1800))]);
+  await Promise.race([studio?.close(),new Promise(r=>setTimeout(r,6200))]);
   tray?.destroy();app.quit();
 }
 app.on('before-quit',event=>{if(!closing&&ready){event.preventDefault();void requestQuit();}});
@@ -311,6 +360,7 @@ function windowAction(from,op,payload) {
     reducedMotion=payload===true;
     if(reducedMotion)flight.destroy();
   }
+  if(op==='toggle-island'&&!flight.current&&mini?.isVisible()&&studio.config?.overlay)return setWide(!expanded);
   if(op==='minimize')minimizeToIsland();
   if(op==='maximize')main.isMaximized()?main.unmaximize():main.maximize();
   if(op==='close')main.close();
@@ -323,7 +373,7 @@ function owner(e){
   return w;
 }
 app.whenReady().then(async()=>{
-  Menu.setApplicationMenu(null);
+  if(!mac)Menu.setApplicationMenu(null);
   center.connect();
   session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
@@ -331,10 +381,11 @@ app.whenReady().then(async()=>{
     registerUpdateShortcut(shell,join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs'),process.execPath);
   }
   const onRelease=await updateAlerts({home,Notification:alerts,icon:asset('tray.png'),open:()=>center.activate('pico-update')});
-  studio=new Studio({home,rt,template,emit,onRelease,win:()=>main,settings:applyDisplay,exitToInstall:()=>{
+  studio=new Studio({home,rt,template,emit,onRelease,win:()=>main,settings:applyDisplay,exitToInstall:restart=>{
     closing=true;flight.cancel();flight.destroy();saveGeometry();tray?.destroy();
-    void Promise.race([studio.close(),new Promise(r=>setTimeout(r,2400))]).finally(()=>app.quit());
+    void Promise.race([studio.close(),new Promise(r=>setTimeout(r,6200))]).finally(()=>restart?restart():app.quit());
   }});
+  studio.finder=finder;
   ipcMain.handle('qa:materials',async(e,items)=>{
     if(owner(e)!==main||!studio?.config||studio.saving||studio.moving||studio.installing)throw Error('请等待工作区准备好后再添加材料。');
     return addMaterials(studio.attachments,items);
@@ -346,6 +397,7 @@ app.whenReady().then(async()=>{
         if(name!=='get')throw Error('灵动岛只读取概览。');
         const island=islandState(studio.snapshot());
         projectRows=island.projects.length;
+        sessionRows=island.sessions.length;
         return {ok:true,value:island};
       }
       return {ok:true,value:await studio.action(name,payload)};
@@ -353,9 +405,11 @@ app.whenReady().then(async()=>{
   });
   ipcMain.on('qa:window',(e,op,data)=>{try{windowAction(owner(e),op,data);}catch{}});
   await studio.init();
-  tray=new Tray(nativeImage.createFromPath(asset('tray.png')));
-  tray.setToolTip('Pico');tray.on('click',()=>showMain());
+  const trayIcon=nativeImage.createFromPath(asset('tray.png'));
+  tray=new Tray(mac?trayIcon.resize({width:18,height:18}):trayIcon);
+  tray.setToolTip('Pico');if(!mac)tray.on('click',()=>showMain());
   ready=true;createMain();applyDisplay();
+  if(inboxIssue){void dialog.showMessageBox(main,{type:'info',message:inboxIssue,buttons:['知道了']});inboxIssue='';}
   installGate.start(ack=>studio.drainForInstall(ack));
   powerMonitor.on('resume',()=>{if(!closing)studio.updates.checkDue();});
   powerMonitor.on('lock-screen',()=>flight.destroy());

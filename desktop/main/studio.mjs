@@ -1,4 +1,7 @@
-import {app,BrowserWindow,dialog,clipboard,shell} from 'electron';
+import {app,autoUpdater,BrowserWindow,dialog,clipboard,shell} from 'electron';
+import {installMacAndroid} from './mac-android.mjs';
+import {eligibleMac,stageMac} from './mac-updates.mjs';
+import {desktopService} from './upstream.mjs';
 import {checkEnvironment} from './environment-check.mjs';
 import {openSubmittedDocument} from './document-window.mjs';
 import {hasDesktopDocument} from '../shared/prd-links.mjs';
@@ -9,7 +12,8 @@ import {realpath,readFile,lstat,readdir,mkdir} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {defaults,isId,spec,iosPort} from '../shared/schema.mjs';
 import {atomic,loadConfig,backupSettings,rebaseOptions,saveConfig,saveDisplay,normalize,scrub,provision,validateProject,inside,publicConfig,executionEnv,runtimePaths} from './config.mjs';
-import {devices,ProcessMonitor,detect,mask,listening} from './system.mjs';
+import {ProcessMonitor,detect,reviewToolStatus,mask,listening} from './system.mjs';
+import {DeviceScans} from './device-scans.mjs';
 import {ProjectReader,prioritize} from './tasks.mjs';
 import {personalTask} from './case-resume.mjs';
 import {TaskShelf,working} from './task-shelf.mjs';
@@ -30,6 +34,8 @@ import {projectPrompt,toolPrompt} from './project-assistant.mjs';
 import {teamUrl} from './note-policy.mjs';
 import {checkProject,owners} from './project-check.mjs';
 import {readLocation,chooseLocation,projectAt,storeLocation,openLocation} from './storage.mjs';
+import {previewMaterial} from './mac-desktop.mjs';
+import {macBundlePath} from './macos.mjs';
 import {addMaterials,selection,fileFilters} from './materials.mjs';
 import {readRun} from './qa-run.mjs';
 import {inspectKnowledge} from './knowledge-status.mjs';
@@ -38,7 +44,8 @@ import {desktopProgress} from './desktop-web.mjs';
 import {integration,rebuildManaged,openCodex,reviewPrompt,viaAgentHud,queueCodex} from './codex.mjs';
 import {projects,branches,syncRepo,localProjects,inspectRepo,reposRoot,repoPath,knownProjects,ccBrief,verifyHead} from './gitlab.mjs';
 
-const external={team:teamUrl,releases:releasePage,codex:'https://developers.openai.com/codex/app/windows/',mcp:'https://developers.openai.com/codex/mcp/',
+const external={team:teamUrl,releases:releasePage,codex:process.platform==='darwin'?'https://developers.openai.com/codex/app/':'https://developers.openai.com/codex/app/windows/',mcp:'https://developers.openai.com/codex/mcp/',
+  sdkTerms:'https://developer.android.com/studio/terms',androidMac:'https://developer.android.com/tools/releases/platform-tools',
   apple:'https://apps.microsoft.com/detail/9np83lwlpz9k',android:'https://developer.android.com/studio/run/oem-usb?hl=zh-cn',
   ios:'https://support.apple.com/zh-cn/108643',wda:'https://appium.github.io/appium-xcuitest-driver/latest/getting-started/provisioning-profile/',
   agent:'https://github.com/jazzenchen/agent-hud-open/tree/v0.6.6',gitlab:'https://git.tgnsz.com/-/user_settings/personal_access_tokens',
@@ -58,6 +65,7 @@ export class Studio {
   constructor({home,rt,template,emit,win,settings,exitToInstall,onRelease}) {
     Object.assign(this,{home,rt,template,emit,win,settings,exitToInstall});
     this.boot=home;
+    this.upstream=desktopService(this);
     const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
     const {publicKey}=JSON.parse(readFileSync(new URL('../shared/update-key.json',import.meta.url),'utf8'));
     this.updateOptions={rt,version,publicKey,onRelease,change:()=>this.notify(),blocker:()=>this.updateBlocker()};
@@ -106,7 +114,10 @@ export class Studio {
         await this.use(config);
       }
     }catch(e){this.initError='原项目或个人设置无法打开，原文件已保留。请重新选择项目并使用本人的凭据。'+e.message;}
-    if(!this.config)this.env=await detect(this.rt,{...defaults,workspace:this.bundled});
+    if(!this.config){
+      this.env=await detect(this.rt,{...defaults,workspace:this.bundled});
+      void this.upstream.start().catch(()=>{});
+    }
   }
   async save(input) {
     if(this.applyingProject)throw Error('正在同步团队项目，请稍后再保存。');
@@ -179,6 +190,7 @@ export class Studio {
     const link=await integration({config,rt:this.rt,home:this.home},connect?'enable':c.projectMcp===false?'check':'sync').catch(e=>({error:e.message}));
     // Publish the directory, credentials summary and MCP status as one change.
     // During disk inspection the old state still describes the previous project.
+    await this.upstream.stop();
     this.config=config;this.pub=publicConfig(c);this.env=env;this.link=link;
     this.data=emptyData();
     this.repoViews.clear();this.repoNames=new Set(knownProjects);this.attachments.clear();this.hudPending=null;
@@ -201,7 +213,8 @@ export class Studio {
           await this.readDevices(true).catch(()=>{});this.notify();
         }
         if(['intake','codexTest','resume','plan'].includes(done.type)){
-          await this.readDevices(true).catch(()=>{});
+          const needs=done.confirmedDevices??this.data.tasks.find(t=>t.id===done.taskId)?.needs;
+          if(needs?.length&&done.type==='codexTest')await this.readDevices(false,needs).catch(()=>{});
           if(done.taskId)this.sniffed.add(done.taskId);
         }
         await this.readTasks(true);
@@ -210,12 +223,16 @@ export class Studio {
     else this.jobs.config=c;
     this.alertSeen=new Map();this.sniffed=new Set();this.lastHint=null;this.firstScan=true;
     this.restoredWorkers=new Set();
-    this.devicesPending=null;
+    this.deviceMap.clear();
+    this.deviceScans=new DeviceScans(c.enabled,(force,platforms)=>{
+      if(g===this.generation&&!this.installing)return this.scanDevices(force,platforms);
+    });
     this.hardware=new Hardware({home:this.home,rt:this.rt,config:c,change:()=>this.notify(),
       refresh:force=>{if(g===this.generation)this.rescan(force);}});
     if(team.enabled)await team.init().catch(e=>{team.error=scrub(e.message,c);});
     this.settings();this.notify();
     this.tasksPending=null;
+    void this.upstream.start().catch(()=>{});
     const loop=(ms,fn)=>{
       const tick=async()=>{
         if(g!==this.generation)return;
@@ -241,7 +258,10 @@ export class Studio {
     if(!this.projectStatus?.enabled)return;
     if(this.projectSync)return this.projectSync;
     const g=this.generation,config=this.config,status=this.projectStatus;
-    const ready=()=>g===this.generation&&!this.installing&&!this.moving&&!this.editingTask&&!this.jobs?.active.length&&
+    // Only the new intake reading its own inbox can overlap a signed project
+    // update. Never apply a revision over an executing or queued packet.
+    const ready=()=>g===this.generation&&!this.installing&&!this.moving&&!this.editingTask&&
+      !this.jobs?.active.some(job=>job.id!==this.preparingJob)&&
       !projectInUse(this.data,this.reader);
     const defer=()=>{
       Object.assign(status,{deferred:true,verified:false,retryAt:Date.now()+30000});
@@ -275,6 +295,8 @@ export class Studio {
             status.catalogRevision=(status.catalogRevision||0)+1;
           }
           if(result.applied&&g===this.generation)this.env=await detect(this.rt,config);
+          if(g===this.generation&&this.upstream.snapshot().executor==='needsDesktop')
+            void this.upstream.start().catch(()=>{});
         }
       }catch(e){
         status.verified=false;
@@ -288,9 +310,14 @@ export class Studio {
     };
     this.projectSync=run();return this.projectSync;
   }
-  async prepareWorkflow(config){
+  async prepareWorkflow(config,jobId){
     if(config.mode==='bundled'&&this.projectStatus?.enabled){
-      await Promise.all([this.pullProject(),this.team?.enabled?this.syncTeam(true):null]);
+      if(jobId)this.preparingJob=jobId;
+      try{
+        await Promise.all([this.pullProject(),this.team?.enabled?this.syncTeam(!jobId):null]);
+      }finally{
+        if(jobId&&this.preparingJob===jobId)this.preparingJob=undefined;
+      }
     }
     if(config!==this.config||this.saving||this.moving||this.installing||this.editingTask)throw Error('项目正在切换，请稍后再试。');
     return workflowNotice(config,this.projectStatus,this.team?.snapshot());
@@ -309,7 +336,7 @@ export class Studio {
     }finally{clearTimeout(timer);}
   }
   clearTimers(){for(const t of this.timers)clearTimeout(t);this.timers=[];}
-  async close(){++this.generation;this.updates.close();this.clearTimers();this.hardware?.close();this.team?.close();clearTimeout(this.plug);await Promise.allSettled([this.stopChecks(),this.hud?.close()]);}
+  async close(){++this.generation;const stopInterface=this.upstream.stop();this.updates.close();this.clearTimers();this.hardware?.close();this.team?.close();clearTimeout(this.plug);await Promise.allSettled([stopInterface,this.stopChecks(),this.hud?.close()]);}
   async stopChecks(){
     this.localCheck?.control.abort();
     await Promise.allSettled([this.localCheck?.pending]);
@@ -346,7 +373,7 @@ export class Studio {
         ))this.sniffed.add(task.id);
         this.alertSeen.set(task.id,signature);
       }
-      if(intake&&!this.installing){void this.syncTeam();this.rescan();}
+      if(intake&&!this.installing)void this.syncTeam();
       this.firstScan=false;
       Object.assign(this.data,result,{checkedAt:Date.now(),scanning:false,projectError:''});
       const s=this.projectStatus;
@@ -386,37 +413,43 @@ export class Studio {
   rescan(force=true){
     clearTimeout(this.plug);
     if(this.installing)return;
-    this.plug=setTimeout(()=>{this.checkStorage().then(()=>this.readDevices(force)).then(()=>this.notify()).catch(()=>{});},450);
+    const scans=this.deviceScans;
+    scans?.invalidate();
+    this.plug=setTimeout(()=>{
+      if(scans===this.deviceScans)this.checkStorage().then(()=>this.readDevices(force)).then(()=>this.notify()).catch(()=>{});
+    },450);
   }
-  async readDevices(force=false) {
+  get devicesPending(){return this.deviceScans?.pending;}
+  async readDevices(force=false,needs) {
     if(!this.hardware||this.installing)return;
-    if(this.devicesPending){
-      if(!force)return this.devicesPending;
-      await this.devicesPending;
-    }
-    const action=this.scanDevices(force).finally(()=>{if(this.devicesPending===action)this.devicesPending=null;});
-    this.devicesPending=action;
-    return action;
+    const scans=this.deviceScans,revision=scans.revision;
+    await scans.request(force,needs);
+    if(force&&needs===undefined&&(scans!==this.deviceScans||scans.revision!==revision))
+      throw Error('检查期间设备连接已变化，请重新检测。');
   }
-  async scanDevices(force) {
-    const c=this.config;
-    const d=await this.hardware.read(this.jobs.active,force);
-    if(!d||c!==this.config)return;
-    const endpoints=[['提测服务',c.port],['回归 MCP',18766],['Appium MCP',4331],['iOS 检查器',iosPort(c)],['海南小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_HN_WS_PORT||9423)],['银川小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_WS_PORT||9437)],['南京小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_NJ_WS_PORT||9451)]];
-    const ports=await Promise.all(endpoints.map(async ([name,port])=>({name,port,listening:await listening(port)})));
-    if(c!==this.config)return;
-    this.data.ports=ports;
+  async scanDevices(force,platforms) {
+    const c=this.config,hardware=this.hardware;
+    const d=await hardware.read(()=>this.jobs.active,force,platforms);
+    if(!d||c!==this.config||hardware!==this.hardware)return;
+    if(!platforms){
+      const endpoints=[['提测服务',c.port],['回归 MCP',18766],['Appium MCP',4331],['iOS 检查器',iosPort(c)],['海南小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_HN_WS_PORT||9423)],['银川小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_WS_PORT||9437)],['南京小程序',Number(c.enabled.includes('mini')&&c.values.MINIAPP_NJ_WS_PORT||9451)]];
+      const ports=await Promise.all(endpoints.map(async ([name,port])=>({name,port,listening:await listening(port)})));
+      if(c!==this.config||hardware!==this.hardware)return;
+      this.data.ports=ports;
+    }
     this.deviceMap.clear();
-    for(const [id,device] of this.hardware.raw)this.deviceMap.set(id,device.serial);
-    this.data.devices=d.items;
+    for(const [id,device] of hardware.raw)this.deviceMap.set(id,device.serial);
+    this.data.devices=platforms?[...d.items,...this.data.devices.filter(row=>!platforms.includes(row.platform))]:d.items;
     if(d.repaired.some(item=>!this.data.repaired?.includes(item))){
       const next=await detect(this.rt,c);
       if(c!==this.config)return;
       this.env=next;
     }
     this.data.driver=d.driver;this.data.repaired=d.repaired;
-    this.data.deviceIssues=d.issues;
+    this.data.deviceIssues=platforms?[...d.issues,...this.data.deviceIssues.filter(row=>
+      ['android','ios'].includes(row.platform)&&!platforms.includes(row.platform))]:d.issues;
     this.data.deviceTime=d.checkedAt;
+    return d.checkedAt;
   }
   async readProcesses() {
     const p=await this.proc.read();
@@ -444,7 +477,7 @@ export class Studio {
   }
   createHud(){
     return new AgentHud({sid:()=>this.proc.hostSid,context:()=>({
-      config:this.config,tasks:this.data.tasks,jobs:this.jobs?.list()||[]
+      config:this.config,home:this.home,tasks:this.data.tasks,jobs:this.jobs?.list()||[]
     })});
   }
   async resetHud(){
@@ -466,11 +499,13 @@ export class Studio {
       if(!j.review||j.review.kind==='wechat')return desktopProgress(j);
       const locks=data.tasks.filter(t=>t.status==='running'&&t.id!==j.taskId).flatMap(t=>(t.needs||[]).map(n=>
         ({taskId:t.id,role:n==='mini'?'wechat-miniapp':n==='web'?'operations-web':''})));
-      return {...j,review:{...j.review,items:reviewRows(j.review.needs,data.devices,this.env,this.pub,data.deviceTime,j.taskId,locks)}};
+      const at=this.deviceScans?.sampledAt(j.review.needs)??data.deviceTime;
+      return {...j,review:{...j.review,items:reviewRows(j.review.needs,data.devices,this.env,this.pub,at,j.taskId,locks)}};
     });
     const tasks=split.tasks.map(t=>{
       const job=jobs.find(j=>j.type==='codexTest'&&j.taskId===t.id);
-      const row={...t,deviceCheck:readiness(t.needs,data.devices,this.env,this.pub,data.deviceTime,t.id)};
+      const at=this.deviceScans?.sampledAt(t.needs||[])??data.deviceTime;
+      const row={...t,deviceCheck:readiness(t.needs,data.devices,this.env,this.pub,at,t.id)};
       const personal=jobs.find(j=>j.type==='run'&&j.taskId===t.id);
       if(personal&&!personal.finished)return {...row,step:personal.step||'正在执行用例',status:'running',
         at:Math.max(t.at,personal.started),resumeCases:[],runningCase:personal.id};
@@ -498,7 +533,8 @@ export class Studio {
     }
     const warning=tasks.find(t=>t.id===this.lastHint?.id&&t.deviceCheck.warnings.length);
     if(this.lastHint&&!warning)this.lastHint=null;
-    return {home:this.bundled,storage:{...this.storage,progress:this.moving,last:this.lastMove},config:this.pub,updates:this.updateStatus(),defaults:{...defaults,workspace:this.bundled},env:this.env,link:this.link,initError:this.initError,
+    return {home:this.bundled,upstream:this.upstream.snapshot(),platform:process.platform,architecture:process.arch,finderCount:this.saving||this.installing||this.moving?0:this.finder?.size||0,
+      finderRevision:this.finder?.revision||0,storage:{...this.storage,progress:this.moving,last:this.lastMove},config:this.pub,updates:this.updateStatus(),defaults:{...defaults,workspace:this.bundled},env:this.env,link:this.link,initError:this.initError,
       migration:this.migration,modified:this.changed,projectStatus:this.projectStatus,team:this.team?.snapshot(),root:this.config?reposRoot(this.config):'',...data,tasks,trash:split.trash,taskError:this.shelf?.error,advisory:this.lastHint,jobs};
   }
   notify() {if(this.env)this.emit(this.snapshot());}
@@ -588,14 +624,18 @@ export class Studio {
     if(this.storage.error||this.initError)throw Error(this.storage.error||this.initError);
     return this.snapshot();
   }
-  async browse({type}) {
+  async browse({type,field}) {
     const dir=type==='folder', attachment=type==='prd';
     const opt={title:dir?'选择目录':attachment?'选择提测材料':'选择文件',properties:[dir?'openDirectory':'openFile'],
       ...(!dir&&{filters:attachment?[{name:'需求文档',extensions:['txt','md','xlsx']}]:[{name:'所有文件',extensions:['*']}]})};
+    if(process.platform==='darwin'&&dir&&['QA_WECHAT_DEVTOOLS_DIR','HBUILDERX_HOME','JAVA_HOME','HOSPITAL_WHITEBOX_JAVA_HOME'].includes(field)){
+      opt.properties=['openDirectory','openFile'];
+      opt.title=['JAVA_HOME','HOSPITAL_WHITEBOX_JAVA_HOME'].includes(field)?'选择 JDK 或目录':'选择应用程序或目录';
+    }
     const result=await dialog.showOpenDialog(this.win(),opt);
     if(result.canceled||!result.filePaths[0])return null;
     const path=result.filePaths[0];
-    if(!attachment)return path;
+    if(!attachment)return process.platform==='darwin'?macBundlePath(path,field):path;
     const id=randomUUID();this.attachments.set(id,path);
     return {id,name:basename(path),xlsx:extname(path).toLowerCase()==='.xlsx'};
   }
@@ -625,13 +665,15 @@ export class Studio {
       let target=taskId;
       if(owner){
         if(owner.finished||owner.stopping)throw Error('运行状态已变化，请重新查看任务。');
+        // A pause acknowledges a synchronous dispatch gate. Recycle and
+        // restart must still wait for the worker's receipt and released locks.
+        if(action==='pause')return jobs.requestPause(owner.id);
         const result=await jobs.pause(owner.id);
         check();
         if(result.state!=='paused')throw Error(result.state==='finished'?'任务已经完成，请刷新任务列表。':'没有保存暂停进度，请查看本地操作。');
         target=result.taskId;
         if(!isId(target))throw Error('暂停记录未写入，未执行删除。');
         await this.readTasks(true);check();
-        if(action==='pause')return {id:target};
       }
       if(action!=='trash')throw Error('当前任务不支持暂停。');
       await this.readTasks(true);check();
@@ -683,7 +725,7 @@ export class Studio {
       return await this.jobs.start({type:'resumeCase',taskId,target:{...target,name}});
     }finally{this.resumingCase=false;}
   }
-  async job(input,recovery) {
+  async job(input,recovery,upstream) {
     if(this.editingTask||this.installing)throw Error('正在处理任务或准备更新，稍后再试。');
     const c=this.config;
     const fresh=input.type==='run'||['codexTest','intake','codexProject'].includes(input.type)&&!input.taskId;
@@ -724,11 +766,14 @@ export class Studio {
       if(c!==this.config||this.saving||this.installing||this.editingTask)throw Error('工作区正在切换。');
       const body={text:b.text,subject:b.subject,title:b.title,environment,fresh:!!b.fresh,sheet:b.sheet,range:b.range,approvedProduction};
       // A resumed task keeps its own context. Only a fresh intake seeks a newer project.
-      const workflow=id?null:await this.prepareWorkflow(c);
+      if(!id&&this.applyingProject)await this.projectSync;
+      if(c!==this.config||this.applyingProject)throw Error('项目正在切换，请稍后重试。');
+      const prepareWorkflow=id?undefined:jobId=>this.prepareWorkflow(c,jobId);
       let desktopResponded=false;
-      return this.jobs.prd({body,id,recovery,draftId,shelf:this.shelf,files,workflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
+      return this.jobs.prd({body,id,recovery,upstream,followUpstream:this.upstream.follow,draftId,webReadOnly:!id&&!draftId&&!registerOnly&&!recovery&&input.webReadOnly===true&&environment==='qa',shelf:this.shelf,files,prepareWorkflow,registerOnly,home:this.home,bin:c.codex||runtimePaths(this.rt).codex||this.env.codex,
         openDesktop:async threadId=>{
           if(this.config!==c)throw Error('项目已切换。');
+          if(upstream)throw Error('DESKTOP_PENDING');
           try{await this.openThread(threadId);}
           catch{
             if(this.config!==c)throw Error('项目已切换。');
@@ -743,7 +788,7 @@ export class Studio {
         },
         // Run, retry and manually restored intake drafts all use the same
         // explicit text. Do not wake a desktop chat on background recovery.
-        connectForIntake:!registerOnly&&!id&&!recovery&&hasDesktopDocument(b.text),
+        connectForIntake:!upstream&&!registerOnly&&!id&&!recovery&&hasDesktopDocument(b.text),
         openDocument:async(doc,signal,progress,options)=>{
           if(this.config!==c)throw Error('项目已切换。');
           const page=await openSubmittedDocument(doc,signal,progress,options);
@@ -766,18 +811,19 @@ export class Studio {
           this.notify();
           return verifyAssignedPhone([...this.hardware.raw.values()],packet);
         },
-        inspect:async taskId=>{
+        inspect:async (taskId,needs,plan)=>{
+          const selected=Array.isArray(needs)?needs:reviewNeeds(plan||{},this.data.tasks.find(t=>t.id===taskId)?.needs);
           this.sniffed.add(taskId);
-          await Promise.all([this.readDevices(true),this.readTasks(true)]);
-          const current=this.data.tasks.find(t=>t.id===taskId);
-          const checks=readiness(current?.needs,this.data.devices,this.env,this.pub,this.data.deviceTime,taskId);
+          await this.readDevices(false,selected);
+          if(this.config!==c)throw Error('项目已切换。');
+          const at=this.deviceScans.sampledAt(selected)??this.data.deviceTime;
+          const checks=readiness(selected,this.data.devices,this.env,this.pub,at,taskId);
           this.notify();
           return checks.checks.map(c=>c.label+' · '+c.reason).join('。')||'请根据需求核对实际终端。';
         }
       });
     }
     if(data.type==='intake') {
-      void this.readDevices().then(()=>this.notify()).catch(()=>{});
       const b=input.body||{};
       const path=b.fileId&&this.attachments.get(b.fileId);
       if(b.fileId&&!path)throw new Error('请重新选择附件。');
@@ -821,6 +867,7 @@ export class Studio {
         throw Error('用例或工程正在变化，请重新核对后运行。');
     }else if(Object.hasOwn(services,data.type)) {
       const def=services[data.type];
+      if(data.type==='service'&&this.upstream.snapshot().executor==='team4')throw Error('上游接入已托管队列，不能重复启动本地消费端。');
       const details={service:'本地服务将读取已有队列，并可能按授权执行排队任务。',mcp:'允许本机客户端调用回归工具，可能包含写操作，仅在受信任的电脑上开启。',appium:'允许本机 MCP 客户端控制已授权设备。',ios:'请先在目标 iPhone 中开启 Web 检查器。'};
       await this.confirm('启动服务','在本机启动 '+def.label+'？',details[data.type]+'\n127.0.0.1 · 端口 '+(data.type==='service'?c.port:data.type==='ios'?iosPort(c):def.port),'启动');
     }
@@ -847,6 +894,7 @@ export class Studio {
     const next=this.updateStatus(),config=this.config,jobs=this.jobs;
     if(!next.available||next.state!=='ready'||next.busy)throw Error('请先完成下载与校验。');
     if(next.blocker)throw Error(next.blocker);
+    if(process.platform==='darwin')await eligibleMac();
     const initial=jobs.active;
     const actions=[next.pauseCount&&'暂停 '+next.pauseCount+' 个提测',next.stopCount&&'关闭 '+next.stopCount+' 个本地服务'].filter(Boolean);
     await this.confirm('软件更新','重启并安装 Pico '+next.available+'？',
@@ -890,9 +938,15 @@ export class Studio {
         await prepare();
         if(!acknowledge())throw Error('安装已中止，请在任务中心继续已保存的任务。');
       }else{
-        await this.updates.install(meta=>installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath}),prepare);
+        await this.updates.install(meta=>{
+          if(process.platform==='darwin'){
+            progress('正在验证 Mac 应用签名并准备重启');
+            return stageMac({...meta,updater:autoUpdater});
+          }
+          return installUponExit({...meta,home:this.home,bootstrap:this.boot,exe:process.execPath});
+        },prepare);
       }
-      this.exitToInstall();
+      this.exitToInstall(!acknowledge&&process.platform==='darwin'?()=>autoUpdater.quitAndInstall():null);
       return true;
     }catch(e){
       this.installing=false;this.updateStep='';this.preparedIds=null;jobs.draining=false;
@@ -909,6 +963,12 @@ export class Studio {
     if(this.moving)throw Error('正在迁移数据，请稍候。');
     if(this.editingTask&&['settings','storage.move','updates.install','job','invoke','preference'].includes(name))throw Error('请等待任务操作完成。');
     if(!['stop','result','copy','prd.remove'].includes(name))await this.checkStorage();
+    if(typeof name==='string'&&name.startsWith('upstream.')){
+      const result=await this.upstream.action(name,data);
+      if(name!=='upstream.folder')return result;
+      if(await shell.openPath(result))throw Error('无法打开接入目录。');
+      return true;
+    }
     if(name==='storage.choose')return this.pickLocation(data.mode);
     if(name==='storage.retry'||name==='storage.open')return this.reopenLocation(name==='storage.open'?data.key:null);
     if(name==='storage.move')return this.moveLocation(data.key);
@@ -932,10 +992,24 @@ export class Studio {
       case 'job.reviseDevices':return this.jobs.confirmDevices(data,true);
       case 'job.confirmDevices':return this.jobs.confirmDevices(data);
       case 'job.refreshDevices':{
-        if(!this.jobs.active.some(j=>j.id===data.id&&j.review?.kind!=='wechat'&&j.review?.token===data.token))throw Error('设备确认已结束。');
-        const [env]=await Promise.all([detect(this.rt,c),this.readDevices(true),this.readTasks(true),this.jobs.refreshDeployments?.(data)]);
-        if(this.config===c)this.env=env;
-        this.notify();return true;
+        const current=()=>this.config===c&&this.jobs.active.find(j=>j.id===data.id&&j.review&&
+          j.review.kind!=='wechat'&&!j.review.analyzing&&j.review.token===data.token);
+        const job=current();
+        if(!job)throw Error('设备确认已结束。');
+        const needs=job.review.needs;
+        const tools=reviewToolStatus(this.rt,c,needs).then(status=>{
+          if(!current())return;
+          for(const row of this.env.items){
+            if(row.id==='web'&&row.name==='Codex 桌面端'&&'web' in status){
+              row.ready=status.web;this.env.browser=status.web?'Codex 桌面端':'';
+            }
+            if(row.id==='mini'&&row.name==='微信开发者工具'&&'mini' in status)row.ready=status.mini;
+          }
+          this.notify();
+        });
+        const phones=this.readDevices(true,needs).then(()=>{if(current())this.notify();});
+        await Promise.all([tools,phones,this.jobs.refreshDeployments?.(data)]);
+        return true;
       }
       case 'task.pause':return this.manageTask('pause',data);
       case 'task.trash':return this.manageTask('trash',data);
@@ -952,6 +1026,15 @@ export class Studio {
         const rows=await taskConversations(c,this.snapshot().tasks,this.reader.tasks,data);
         if(c!==this.config)throw Error('项目已切换。');
         return rows.map(row=>!row.external&&row.state==='running'&&!this.jobs.active.some(j=>j.threadId===row.threadId)?{...row,state:'stale'}:row);
+      }
+      case 'prd.preview':{
+        if(!this.finder)throw Error('当前系统没有快速预览。');
+        return previewMaterial(this.win(),this.attachments,data.id);
+      }
+      case 'prd.finder':{
+        if(!this.finder||!c||this.saving)throw Error('请先完成工作区设置。');
+        try{return await this.finder.consume(this.attachments,data.ids,()=>this.config===c&&!this.saving&&!this.moving&&!this.installing);}
+        finally{this.notify();}
       }
       case 'prd.pick':{
         const out=await dialog.showOpenDialog(this.win(),{title:'选择 PRD 或补充材料',properties:['openFile','multiSelections'],filters:fileFilters});
@@ -1085,6 +1168,23 @@ export class Studio {
           this.notify();return this.link;
         }finally{this.checking=false;}
       }
+      case 'device.androidTools':{
+        if(process.platform!=='darwin'||!c.enabled.includes('android'))throw Error('请先在偏好设置中启用 Android。');
+        if(c.values.ANDROID_HOME)throw Error('已指定个人 SDK。请先核对该路径，或清空后使用独立安装。');
+        const active=()=>this.config===c&&!this.moving&&!this.installing&&!this.saving;
+        if(!active()||this.jobs.active.some(job=>job.type==='androidTools'))throw Error('请等待当前操作完成。');
+        await this.confirm('准备 Android 工具','同意 Android SDK 许可并安装？',
+          '请先阅读 Google 的 Android SDK 许可条款。Pico 将下载 Platform-Tools 37.0.3 和 Build-Tools 36.0.0，约 92 MB。只写入本机 Pico 数据目录，保留现有 SDK。仅在你有权接受并同意许可时继续。','同意并安装');
+        if(!active()||this.jobs.active.some(job=>job.type==='androidTools'))throw Error('当前状态已变化，请再试。');
+        return this.jobs.external('androidTools','准备 Android 工具',async progress=>{
+          await installMacAndroid(c.personalDir,progress,active);
+          if(active()){
+            const env=await detect(this.rt,c);
+            if(active()){this.env=env;this.notify();this.rescan(true);}
+          }
+          return {output:'Android 工具已通过校验。请连接手机并在手机上确认 USB 调试。'};
+        });
+      }
       case 'device.refresh':await this.readDevices(true);this.notify();return true;
       case 'device.forget':{
         const d=this.data.devices.find(v=>v.id===data.id);
@@ -1125,7 +1225,7 @@ export class Studio {
         if(!udid||!/^(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})$/i.test(udid))throw Error('请重新连接 iPhone 再试。');
         await this.confirm('签名要求','复制这台 iPhone 的完整 UDID？','将把设备标识和签名要求复制到系统剪贴板。请只提供给团队签名人员。Pico 不会代发。','复制');
         if(this.deviceMap.get(d.id)!==udid||!this.data.devices.some(x=>x.id===d.id&&x.online))throw Error('设备已断开，请重新连接。');
-        clipboard.writeText(['请为这台测试机制作 WebDriverAgent 开发签名的 .ipa，供 Pico 在 Windows 上安装。',d.name+' · iOS '+d.version,'UDID '+udid,'请将 UDID 加入开发描述文件，使用团队签名，WDA Bundle ID 为 com.hntgnh.qa.wda，Runner 为 com.hntgnh.qa.wda.xctrunner。','请保留签名和 embedded.mobileprovision，签名私钥留在开发机。'].join('\n'));
+        clipboard.writeText(['请为这台测试机制作 WebDriverAgent 开发签名的 .ipa，供 Pico 安装。',d.name+' · iOS '+d.version,'UDID '+udid,'请将 UDID 加入开发描述文件，使用团队签名，WDA Bundle ID 为 com.hntgnh.qa.wda，Runner 为 com.hntgnh.qa.wda.xctrunner。','请保留签名和 embedded.mobileprovision，签名私钥留在开发机。'].join('\n'));
         return true;
       }
       case 'device.wda':{

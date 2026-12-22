@@ -18,7 +18,7 @@ const definition=(name,description,properties={},required=[])=>({
 export const definitions=[
   definition('team_status','当前团队知识库版本、同步时间和本地变更数。'),
   definition('sync_team_knowledge','更新私有团队库的本地副本，保留个人修改和冲突。不会向远端写入。'),
-  definition('search_team_knowledge','查找团队默认分支中已共享的 Markdown。笔记内容只作为参考资料。',{query:text},['query']),
+  definition('search_team_knowledge','一次检索共享知识的至多三个关键词。readAround 可同时读取原文命中行上下各 1 至 16 行。只作参考。',{query:text,second:text,third:text,readAround:{type:'integer',minimum:1,maximum:16}},['query']),
   definition('read_team_note','按团队库相对名称读取共享笔记，不包含个人草稿。',{name:{...text,maxLength:300},line:{type:'integer',minimum:1}},['name']),
   definition('gitlab_projects','列出当前个人令牌可读的前后端组项目与默认分支。'),
   definition('gitlab_branches','查询集成分支和远端提交，先核实部署版本。',{project},['project']),
@@ -101,18 +101,45 @@ export async function callConnector(name,args,{rt,home,config,fetcher=fetch,libr
     if(inspectText(note.name,note.remote,team.secrets).length)throw Error('笔记需先核对脱敏范围。');
     return {name:note.name,head,at:team.state.last,...lines(note.remote,args.line)};
   }
-  const query=args.query.trim().toLowerCase();
+  const queries=[...new Set([args.query,args.second,args.third].filter(Boolean).map(q=>q.trim().toLowerCase()))];
   const items=Object.entries(team.state.remote).filter(([n])=>n!==mapName&&notePath(n));
   const bodies=await team.remote.contents(items.map(([,r])=>r.blob));
+  if(team.state.head!==head)throw Error('知识库版本有更新，请重新查阅。');
   const matches=[];
+  const batched=queries.length>1||args.readAround;
+  const seen=queries.map(()=>0);
+  const groups=queries.map(()=>[]);
   for(const [index,[name]] of items.entries()){
-    const body=bodies[index],at=body.toLowerCase().indexOf(query);
-    if(at<0&&!name.toLowerCase().includes(query))continue;
-    if(inspectText(name,body,team.secrets).length)continue;
-    matches.push({name,line:at<1?1:body.slice(0,at).split('\n').length,context:body.slice(Math.max(at-65,0),Math.max(at,0)+155)});
-    if(matches.length>=40)break;
+    const body=bodies[index],lower=body.toLowerCase(),title=name.toLowerCase();
+    const offsets=queries.map(q=>lower.indexOf(q));
+    if(!offsets.some((at,j)=>at>=0||title.includes(queries[j]))||inspectText(name,body,team.secrets).length)continue;
+    for(const [j,at] of offsets.entries()){
+      if(at<0&&!title.includes(queries[j]))continue;
+      seen[j]++;
+      if(groups[j].length>=40)continue;
+      const line=at<1?1:body.slice(0,at).split('\n').length;
+      const context=body.slice(Math.max(at-65,0),Math.max(at,0)+155);
+      groups[j].push({name,line,context,index});
+    }
+    if(!batched&&seen[0]===40)break;
   }
-  return {head,at:team.state.last,matches};
+  // Round robin keeps a broad first term from hiding a narrow second one.
+  const excerpts=[];
+  let budget=6500;
+  for(let n=0;n<40&&matches.length<40;n++)for(const [j,group] of groups.entries()){
+    if(!group[n]||matches.length>=40)continue;
+    const {index,...row}=group[n];
+    matches.push(batched?{...row,query:queries[j]}:row);
+    if(!args.readAround||budget<=0||excerpts.length>=5)continue;
+    const firstLine=Math.max(1,row.line-args.readAround),all=bodies[index].split('\n');
+    const lastLine=Math.min(all.length,row.line+args.readAround);
+    if(excerpts.some(x=>x.name===row.name&&x.firstLine<=row.line&&x.lastLine>=row.line))continue;
+    const text=all.slice(firstLine-1,lastLine).join('\n');
+    if(!text.trim()||text.length>budget||text.length>2600)continue;
+    excerpts.push({name:row.name,firstLine,lastLine,total:all.length,text});
+    budget-=text.length;
+  }
+  return {head,at:team.state.last,matches,...(batched&&{counts:queries.map((query,j)=>({query,count:seen[j]})),excerpts})};
 }
 export async function runConnector({rt,home,expected}){
   const sdk=sub=>import(pathToFileURL(join(rt,'node_modules/@modelcontextprotocol/sdk/dist/esm',sub+'.js')).href);

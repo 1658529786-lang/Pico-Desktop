@@ -1,3 +1,4 @@
+import {pendingRequirement} from './requirement-key.mjs';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {join,basename} from 'node:path';
@@ -5,8 +6,10 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {executionEnv,runtimePaths,scrub,validateProject} from './config.mjs';
 import {listening} from './system.mjs';
 import {isId,iosPort} from '../shared/schema.mjs';
-import {mergeSelection,normalizeDevices,unionDevices,reviewOrderScope,reviewScope,expandedReview} from './device-review.mjs';
+import {webAtSubmit,mergeSelection,normalizeDevices,unionDevices,reviewOrderScope,reviewScope,expandedReview} from './device-review.mjs';
 import {runPrd} from './qa-run.mjs';
+import {confirmedNeeds} from './readiness.mjs';
+import {createRunTiming} from './run-timing.mjs';
 import {toolArguments,projectAction,isProjectQuery} from './project-assistant.mjs';
 import {codexEnvironment,ensureLogin,invokeCodex} from './codex-run.mjs';
 import {personalTask} from './case-resume.mjs';
@@ -101,7 +104,10 @@ export class Jobs {
     this.runs=new Map();this.draining=false;
   }
   get active(){return [...this.items.values()].filter(x=>!finalStates.has(x.state));}
-  list(){return [...this.items.values()].reverse().slice(0,100);}
+  list(){return [...this.items.values()].reverse().slice(0,100).map(job=>{
+    const timing=this.runs.get(job.id)?.timing;
+    return timing?{...job,timing:timing.snapshot()}:job;
+  });}
   async begin(opts) {
     if(this.draining)throw Error('正在准备更新，暂停启动新操作。');
     const job={id:randomUUID(),started:Date.now(),state:'starting',...opts};
@@ -124,32 +130,43 @@ export class Jobs {
     const prior=input.id&&this.active.find(j=>j.type==='codexTest'&&j.taskId===input.id);
     if(prior)return prior.id;
     if(this.active.some(j=>j.critical))throw Error('已有提测或本地操作正在运行，可从任务中心查看进度。');
-    const controller=new AbortController();
+    const controller=new AbortController(),preparation=new AbortController(),timing=createRunTiming();
     const job=await this.begin({type:input.registerOnly?'intake':'codexTest',label:input.registerOnly?'登记提测':'Codex 自动提测',
-      state:'running',critical:true,workflow:input.workflow,taskId:input.id||input.draftId,phase:input.id?'register':'prepare',step:'准备提测',started:Date.now()});
+      ...pendingRequirement(this.config,input),state:'running',critical:true,workflow:input.workflow,taskId:input.id||input.draftId,phase:input.id?'register':'prepare',step:'准备提测',started:Date.now()});
     let resolve;
-    const control={controller,finished:new Promise(ok=>{resolve=ok;}),requested:false};
+    const control={controller,preparation,timing,finished:new Promise(ok=>{resolve=ok;}),requested:false};
     const checkpoint=()=>{
       if(control.requested&&!controller.signal.aborted)controller.abort(new DOMException('任务已暂停','PicoPause'));
       controller.signal.throwIfAborted();
     };
     this.runs.set(job.id,control);
     const progress=patch=>{
-      if(controller.signal.aborted)return;
+      if(controller.signal.aborted||job.finished)return;
       if(patch.note)patch.note=scrub(patch.note,this.config).slice(0,210);
       if(patch.phase)job.lastStage=({prepare:0,analyze:0,register:1,devices:1,sync:2,test:2,review:3})[patch.phase]??job.lastStage;
       Object.assign(job,patch);
-      if(job.pausing)job.step=job.role==='worker'?'等待当前派单结束后暂停':'正在保存暂停进度';
+      if(job.pausing)job.step=job.role==='worker'?'已暂停派单，等待当前会话交回结果':'已暂停派单，正在保存进度';
       this.change();
     };
     const complete=({state,output,...result})=>{
-      this.runs.delete(job.id);Object.assign(job,result,{pid:null,stopping:false,pausing:false,note:'',phase:'done'});
+      this.runs.delete(job.id);Object.assign(job,result,{pid:null,stopping:false,pausing:false,note:'',phase:'done',timing:timing.finish()});
       this.complete(job,state,output);resolve(job);
     };
     const confirmDevices=input.deviceNeeds?async (plan,context)=>{
       checkpoint();
       const needs=await input.deviceNeeds(plan);
       checkpoint();
+      if(input.webReadOnly===true||context.saved?.webReadOnly===true)control.webReadOnly=true;
+      if(!control.confirmedDevices){
+        const quick=webAtSubmit(input,plan,needs,context);
+        if(quick){
+          control.confirmedDevices=quick;
+          control.confirmedScope=reviewScope(plan,quick.note);
+          control.timing.mark('confirmedAtSubmit');
+          progress({step:'已核对本次 Web 只读范围',note:'已在提交时确认本轮范围，沿用授权登录及存量样本。'});
+          return quick;
+        }
+      }
       if(context.following&&context.saved&&!control.confirmedDevices&&
         needs.every(n=>context.saved.detected.includes(n)||context.saved.needs.includes(n))){
         // Continue the confirmed terminal selection, never infer approval for new orders.
@@ -160,9 +177,9 @@ export class Jobs {
       checkpoint();
       return answer;
     }:undefined;
-    const authorizeIde=async details=>{
-      checkpoint();
-      const token=randomUUID(),signal=controller.signal;
+    const authorizeIde=async (details,signal=controller.signal)=>{
+      checkpoint();signal.throwIfAborted();
+      const token=randomUUID();
       let resolve;
       const wait=new Promise(ok=>{resolve=ok;});
       const abort=()=>resolve(false);
@@ -175,10 +192,13 @@ export class Jobs {
         checkpoint();
         return answer;
       }finally{
-        signal.removeEventListener('abort',abort);delete control.install;delete job.review;this.change();
+        signal.removeEventListener('abort',abort);
+        if(control.install?.token===token)delete control.install;
+        if(job.review?.token===token)delete job.review;
+        this.change();
       }
     };
-    void runPrd({...input,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint,
+    void runPrd({...input,timing,jobId:job.id,preparationSignal:preparation.signal,config:this.config,rt:this.rt,signal:controller.signal,progress,checkpoint,
       pausing:()=>control.requested,confirmDevices,authorizeIde}).then(async result=>{
       if(result.state==='paused'&&!result.taskId){
         if(!input.shelf)throw Error('暂时无法保存未登记的提测。');
@@ -193,7 +213,7 @@ export class Jobs {
     const previous=control.confirmedDevices,signal=control.controller.signal;
     const current=reviewScope(plan,previous?.note);
     const change=expandedReview(control.confirmedScope,current);
-    const combined=unionDevices(previous?.detected||[],detected);
+    const combined=unionDevices(previous?.detected||[],previous?confirmedNeeds(plan,detected):detected);
     if(previous&&!change&&combined.every(n=>previous.detected.includes(n)||previous.needs.includes(n))){
       if(previous.approvedQaOrders&&!current.qaOrders){
         control.confirmedDevices={...previous,approvedQaOrders:false};
@@ -209,20 +229,23 @@ export class Jobs {
       for(;;){
         signal.throwIfAborted();
         const token=randomUUID(),scope=reviewScope(plan,choice.note);
+        if(control.webReadOnly){scope.qaOrders=false;choice.webReadOnly=true;}
         let resolve;
         const wait=new Promise(ok=>{resolve=ok;});
         const web=desktopAvailable===true&&choice.needs.includes('web');
-        control.review={token,resolve,qaOrders:scope.qaOrders,web,refresh:()=>refreshDeployments?.(choice.needs)};
+        control.review={token,resolve,qaOrders:scope.qaOrders,web,refresh:()=>refreshDeployments?.(choice.needs,{force:true})};
         const abort=()=>resolve(false);
         signal.addEventListener('abort',abort,{once:true});
         let answer;
+        control.timing?.mark('review');
+        const finishWait=control.timing?.start('confirmation');
         try{
           const rows=job.deployments??deployments??[];
           progress({phase:'devices',role:'review',step:'等待开测确认',note:'请核对测试范围、设备和部署状态。',
             review:{...choice,token,qaOrders:scope.qaOrders,extra:!!previous,change,
               deployments:rows,subject:scope.subject,environment:scope.environment,web,linkRequired:web&&linkRequired}});
           answer=await wait;
-        }finally{signal.removeEventListener('abort',abort);delete control.review;}
+        }finally{finishWait?.();signal.removeEventListener('abort',abort);delete control.review;}
         if(!answer&&!signal.aborted)this.pause(job.id);
         signal.throwIfAborted();
         if(answer===true||answer.approved===true){
@@ -235,7 +258,7 @@ export class Jobs {
         }
         progress({step:'Codex 重新分析需求',note:'正在复核设备选择与任务拆解',
           review:{...job.review,analyzing:true,needs:answer.needs}});
-        choice=await reconsider(choice,answer);
+        choice=control.timing?await control.timing.measure('analyze',()=>reconsider(choice,answer)):await reconsider(choice,answer);
         if(refreshDeployments)void refreshDeployments(choice.needs);
       }
     }finally{delete control.review;delete job.review;this.change();}
@@ -421,16 +444,24 @@ export class Jobs {
     },e=>this.complete(job,'error',e.message));
     return job.id;
   }
+  requestPause(id){
+    this.pause(id);
+    const job=this.items.get(id);
+    return {id:job.taskId,accepted:true,draining:!!job.pausing};
+  }
   pause(id) {
     const job=this.items.get(id),control=this.runs.get(id);
     if(!job||job.type!=='codexTest'||!control||job.finished||job.stopping)
       throw Error('只能暂停由当前 Pico 启动、仍在运行的 Codex 提测。');
     if(!control.requested){
       control.requested=job.pausing=true;
+      control.timing?.mark('pauseRequested');
+      control.timing?.start('pauseDrain');
+      control.preparation?.abort(new DOMException('任务已暂停','PicoPause'));
       // A claimed worker must commit its own result and release the resources.
       // Never terminate a registration, a sync or a report halfway through a write.
       const defer=job.role==='worker'||['register','sync','review'].includes(job.phase);
-      job.step=job.role==='worker'?'等待当前派单结束后暂停':'正在保存暂停进度';
+      job.step=job.role==='worker'?'已暂停派单，等待当前会话交回结果':'已暂停派单，正在保存进度';
       this.change();
       if(!defer)control.controller.abort(new DOMException('任务已暂停','PicoPause'));
     }

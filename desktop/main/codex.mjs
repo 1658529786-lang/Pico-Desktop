@@ -7,6 +7,7 @@ import {mkdir,lstat,readFile,realpath,writeFile,readdir,rename} from 'node:fs/pr
 import {existsSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {parse} from 'smol-toml';
+import {shellCommand} from './macos.mjs';
 import {atomic,inside,hash,validateProject} from './config.mjs';
 import {isId} from '../shared/schema.mjs';
 const exec=promisify(execFile);
@@ -15,9 +16,10 @@ const begin='# >>> Pico project integration';
 const end='# <<< Pico project integration';
 export const bridge=fileURLToPath(new URL('./bridge.mjs',import.meta.url));
 export function cli(rt,home,workspace,kind='agent') {
-  return [join(rt,'node/node.exe'),bridge,home,workspace,kind];
+  return [join(rt,process.platform==='darwin'?'node/node':'node/node.exe'),bridge,home,workspace,kind];
 }
 export function terminalCommand(rt,home,workspace,kind='agent') {
+  if(process.platform==='darwin')return shellCommand(cli(rt,home,workspace,kind));
   return '& '+cli(rt,home,workspace,kind).map(s=>"'"+s.replaceAll("'","''")+"'").join(' ');
 }
 export function codexBlock(rt,home,config) {
@@ -56,13 +58,13 @@ function managedSection(text,desired){
     const server=previous[key],a=server.args;
     if(!isDeepStrictEqual(old.mcp_servers?.[key],server)||!Array.isArray(a)||a.length!==4||
        !a.slice(0,3).every(absolutePath)||!absolutePath(server.command)||a[2]!==server.cwd||
-       a[3]!==requested[key].args[3]||!/[\\/]rt[\\/]node[\\/]node\.exe$/i.test(server.command)||
+       a[3]!==requested[key].args[3]||!(process.platform==='darwin'?/\/rt\/node\/node$/:/[\\/]rt[\\/]node[\\/]node\.exe$/i).test(server.command)||
        !/[\\/]main[\\/]bridge\.mjs$/i.test(a[0])||server.command!==first.command||
        !isDeepStrictEqual(a.slice(0,3),first.args.slice(0,3)))reject();
     const oldApp=dirname(dirname(dirname(server.command)));
     // A development bridge may live in the source tree. It can only refer
     // to the bridge running this build, never to a third, unrelated program.
-    if(!equivalent(a[0],join(oldApp,'resources/app/main/bridge.mjs'))&&!equivalent(a[0],requested[key].args[0]))reject();
+    if(!equivalent(a[0],join(oldApp,process.platform==='darwin'?'app/main/bridge.mjs':'resources/app/main/bridge.mjs'))&&!equivalent(a[0],requested[key].args[0]))reject();
   }
   const canonical=[begin,...servers.map(key=>{
     const r=previous[key];
@@ -187,7 +189,7 @@ export async function rebuildManaged(context){
   }
 }
 export async function openCodex(bin,workspace) {
-  if(!bin)throw new Error('未找到 Codex。请下载安装客户端，或在设置中选择 codex.exe。');
+  if(!bin)throw new Error('未找到 Codex。请下载安装客户端，或在设置中选择 Codex CLI。');
   const dir=await validateProject(workspace);
   try { await exec(bin,['app',dir],{windowsHide:true,timeout:18000,cwd:dir,maxBuffer:200000}); }
   catch {throw new Error('未能打开 Codex。请确认选择的是 Codex CLI，或按指引手动打开项目。');}

@@ -1,3 +1,7 @@
+import {reportAppendix} from './case-design.mjs';
+import {reportForReading} from '../shared/acceptance.mjs';
+import {registeredRequirement,upstreamRequirement} from './requirement-key.mjs';
+import {desktopStatus} from './desktop-web.mjs';
 import {stat, lstat, readFile, readdir, realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -12,6 +16,28 @@ import {scenarioBook,parseBook,businessScene,personalTarget} from './business-ca
 const time=value=>typeof value==='number'?value:Date.parse(value)||0;
 const text=v=>typeof v==='string'?v.replace(/\s+/gu,' ').trim().slice(0,500):'';
 const list=v=>Array.isArray(v)?v:[];
+// A dispatch with multiple checks may contain different verdicts. Resolve
+// per case only after matching the same attempt, plan, and (for chat) seal.
+export function caseResults(packet,receipt,hasReceipt,config){
+  const checks=list(packet?.checks),values=list(receipt?.checks);
+  if(!hasReceipt||!checks.length||checks.length!==values.length||checks.length>500)return [];
+  const out=[],seen=new Set();
+  for(const c of checks){
+    if(!isId(c?.criterionId)||!isId(c?.caseId)||!Number.isSafeInteger(c.caseVersion)||c.caseVersion<1||
+       typeof c.expected!=='string'||!c.expected.trim())return [];
+    const key=JSON.stringify([c.criterionId,c.caseId,c.caseVersion]);
+    if(seen.has(key))return [];
+    seen.add(key);
+    const matches=values.filter(v=>v?.criterionId===c.criterionId&&v.caseId===c.caseId&&
+      v.caseVersion===c.caseVersion&&v.expected===c.expected);
+    if(matches.length!==1)return [];
+    const v=matches[0],status=statusOf(v.status),verified=!!text(v.operation)&&!!text(v.actual)&&
+      list(v.evidenceRefs).some(e=>!!text(e?.uri)&&!!text(e?.summary));
+    out.push({id:c.criterionId,status,verified,caseId:c.caseId,version:c.caseVersion,
+      ...(verified&&{operation:scrub(text(v.operation),config),actual:scrub(text(v.actual),config)})});
+  }
+  return out;
+}
 const byTime=(a,b)=>b.at-a.at;
 const statusOf=s=>({PASS:'passed',FAIL:'failed',BLOCKED:'blocked',ERROR:'error',NOT_RUN:'idle',RUNNING:'running',SKIP:'blocked',SKIPPED:'blocked'})[s]||'review';
 const rank=['running','starting','queued','waiting','paused','stale','idle','blocked','error','failed','review','partial','passed','finished','untracked'];
@@ -210,6 +236,7 @@ export class ProjectReader {
       ...(packetBound&&!state.chatId&&status==='queued'&&['operations-web','patient-h5'].includes(packet.scope?.scenario)&&
         {queuedWeb:true,leadChatId:state.leadChatId}),
       checks:list(packet?.checks).map(c=>c.criterionId).filter(isId),
+      ...(packetBound&&hasReceipt&&{outcomes:caseResults(packet,receipt,hasReceipt,this.config)}),
       resources:list(state.requiredResources).map(x=>text(x).split(/[:/@]/)[0]).slice(0,8),
       reportedDone:list(state.progress?.completedCriterionIds).length,reportedPending:list(state.progress?.pendingCriterionIds).length};
   }
@@ -270,6 +297,13 @@ export class ProjectReader {
           item.requirement=requirement?.value;
           item.report=report?.value;
           item.reportAt=report?.at;
+          if(item.report&&id.startsWith('chat-prd-')&&requirement?.value?.intakeGaps?.length){
+            try{
+              const file=await this.file(join(folder,'pico-case-notes.json'),true,1024*1024);
+              item.appendix=reportAppendix(file?.value,id,requirement.value,this.config,item.report);
+              if(file&&!item.appendix&&file.value?.entries?.some(e=>e?.notes?.length))item.noteIssue=true;
+            }catch{item.noteIssue=true;}
+          }
           item.hasDispatches=!!ds.length;
           if(item.requirement){
             item.requirement=await this.effectiveIntake(folder,id,requirement).catch(()=>{
@@ -287,8 +321,9 @@ export class ProjectReader {
             const choices=await this.file(join(folder,deviceFile),true,32768).catch(()=>null);
             item.selection=savedSelection(choices?.value,id,item.requirement?.scope);
             const saved=await this.file(join(folder,'pico-run.json'),true,256*1024).catch(()=>null);
-            const run=saved?.value;
+            const run=desktopStatus(saved?.value);
             if(run?.version===1&&run.taskId===id){
+              item.upstream=run.upstream;
               const legacy=run.state==='blocked'&&['已有执行会话领取派单，请在本需求分组查看进度。','已有执行会话领取派单。请等待它完成，随后沿原任务继续。'].includes(run.summary);
               if(legacy||run.watch&&['running','blocked','waiting'].includes(run.state))
                 item.resumeWatch={legacy,watch:run.watch,watches:run.watches,at:run.at,running:run.state==='running',
@@ -310,6 +345,7 @@ export class ProjectReader {
         } catch {item.issue='任务记录正在写入或格式异常，请稍后刷新。';}
       }
       const view=taskView(item);
+      if(!item.issue)Object.assign(view,registeredRequirement(this.config,id,item.requirement),upstreamRequirement(this.config,item.upstream));
       if(view.personal){
         const first=item.runs.findLast(r=>r.continuation)||item.runs.at(-1);
         const original=await entry(first.caseId);
@@ -365,10 +401,15 @@ export class ProjectReader {
     const v=this.tasks.get(id);
     if(!v)throw new Error('未找到任务，请刷新列表。');
     const {items}=summarizeDispatches(v.dispatches);
+    const report=scrub(v.report||'',this.config).slice(0,700000);
+    const warning=v.noteIssue?'\n\n本次需求附注暂不可核实，请保留原项目记录。':'';
     return {task:v.view,dispatches:items,history:v.dispatches.filter(d=>!items.includes(d)),runs:v.runs.map(({continuation,...r})=>r),
       criteria:list(v.requirement?.criteria).map(c=>({id:text(c.id),text:scrub(typeof c.text==='string'?c.text:'',this.config).slice(0,12000),channel:text(c.channel),verification:text(c.verification)})),
       gaps:list(v.requirement?.intakeGaps).map(g=>scrub(typeof g?.sourceRange?.original==='string'?g.sourceRange.original:'',this.config).slice(0,1200)),
-      report:scrub(v.report||'',this.config).slice(0,700000)};
+      // effectiveIntake removes resolved gaps. Even when all are resolved,
+      // this is still the same registered requirement and its report.
+      report:id.startsWith('chat-prd-')&&v.requirement?.taskId===id
+        ?reportForReading(report,v.appendix,warning):report+(v.appendix||'')+warning};
   }
   async caseBook(){
     const file=await this.file(join(this.root,'config',scenarioBook),true,2_000_000);

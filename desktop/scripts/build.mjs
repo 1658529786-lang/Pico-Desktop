@@ -1,4 +1,5 @@
 import {build} from 'esbuild';
+import {gatewayRoot as gateway,gatewayFiles} from './check-public.mjs';
 import sharp from 'sharp';
 import {deflateRawSync} from 'node:zlib';
 import {tools} from '../main/hardware.mjs';
@@ -109,6 +110,11 @@ cpSync(main,join(app,'main'),{recursive:true,filter:path=>!standalone.has(relati
 copy(join(desktop,'shared'),join(app,'shared'));
 writeFileSync(join(app,'shared/local-tools.mjs'),"export * from '../template/work/runtime-paths.mjs';\n");
 copy(join(desktop,'node_modules/smol-toml'),join(app,'node_modules/smol-toml'));
+// Include only production modules and inert examples, never local databases or live credentials.
+for(const rel of gatewayFiles){
+  if(!lstatSync(join(gateway,rel)).isFile())throw Error('接入服务文件无效');
+  copy(join(gateway,rel),join(app,'upstream',rel));
+}
 copy(join(desktop,'ui/index.html'),join(app,'ui/index.html'));
 writeFileSync(join(app,'package.json'),JSON.stringify({name:'pico-qa-desktop',version,productName:'Pico',type:'module',main:'main/index.mjs'}));
 await build({entryPoints:[join(desktop,'ui/main.jsx')],absWorkingDir:desktop,platform:'browser',outfile:join(app,'ui/ui.js'),bundle:true,

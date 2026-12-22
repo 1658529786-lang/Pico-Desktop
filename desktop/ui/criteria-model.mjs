@@ -1,3 +1,4 @@
+import {standard,limitation} from '../shared/acceptance.mjs';
 import {channels} from '../shared/schema.mjs';
 
 // Only consume a complete reference prefix, never an order number or a
@@ -14,6 +15,7 @@ export function criterion(row,index){
   const ref=match&&(match[1]||match[2])?match:null;
   const code=ref?.[1]||(/^[a-z]{1,6}[-_]?\d{1,5}$/i.test(row.id||'')?row.id:'第 '+(index+1)+' 项');
   const content=ref?text.slice(ref[0].length).trim():text;
+  const design=standard(content);
   const sentences=split(content);
   const first=sentences[0]||'';
   let title=first.replace(/[。；]$/u,'');
@@ -29,7 +31,8 @@ export function criterion(row,index){
       preview=clauses.slice(count).join('，')||preview;
     }else if(title.length>32)preview=first;
   }
-  return {id:row.id,code,title:brief(title||'待补充验证内容',32),preview:brief(preview,90),sentences,
+  return {id:row.id,code,title:brief(design?.title||title||'待补充验证内容',32),
+    preview:brief(design?'通过条件 · '+design.fields[2]:preview,90),sentences,design,
     lines:ref?.[2]||'',channel:terminals[row.channel]||row.channel||'',
     method:methods[row.verification]||row.verification||''};
 }
@@ -43,24 +46,38 @@ export function checkLabel(id,criteria=[]){
 
 // The detail projection has already selected the latest attempt per dispatch.
 // Report work progress only. A linked receipt cannot certify the full criterion.
-const labels={running:'执行中',starting:'启动中',waiting:'等待资源',queued:'待领取',paused:'已暂停',
-  stale:'待核对进度',error:'执行异常',blocked:'派单受阻',stopped:'已停止',failed:'派单未通过',
-  passed:'派单通过',review:'待核对回执',idle:'待执行'};
+const labels={failed:'不通过',running:'执行中',starting:'启动中',waiting:'等待资源',queued:'待领取',paused:'已暂停',
+  stale:'待核对进度',error:'执行异常',blocked:'执行受阻',stopped:'已停止',review:'待核对回执',idle:'未执行',passed:'通过'};
 export function dispatchStatus(items){
   if(!items.length)return {value:'idle',label:'未派单'};
   const states=items.map(d=>d.stopped?'stopped':
-    (d.state==='completed'||d.status==='passed'||d.status==='failed')&&!d.hasReceipt?'review':d.status);
+    (d.state==='completed'||d.status==='passed'||d.status==='failed')&&!d.hasReceipt?'review':
+    ['passed','failed'].includes(d.status)&&!d.withEvidence?'review':d.status);
   const value=Object.keys(labels).find(s=>s!=='passed'&&states.includes(s))||
     (states.every(s=>s==='passed')?'passed':'review');
-  return {value,label:labels[value]};
+  const reason=value==='blocked'&&limitation(items.filter((_,i)=>states[i]===value)
+    .map(d=>{
+      // Use the verified case for this row before the shared dispatch summary.
+      const facts=Array.isArray(d.cases)?d.cases.filter(c=>c?.status==='blocked'&&c.verified&&c.actual).map(c=>c.actual):[];
+      return facts.length?facts.join(' '):[d.step,d.note,d.actual].filter(Boolean).join(' ');
+    }).join(' '));
+  return {value,label:reason||labels[value]};
 }
 
+function forCriterion(d,id){
+  if(!Array.isArray(d.outcomes))return d;
+  const cases=d.outcomes.filter(c=>c.id===id);
+  if(!cases.length)return {...d,status:'review',withEvidence:false};
+  const rows=cases.map(c=>({...d,status:c.status,withEvidence:c.verified}));
+  const {value}=dispatchStatus(rows);
+  return {...d,status:value,withEvidence:cases.some(c=>c.status===value&&c.verified),cases};
+}
 export function checksFor({criteria=[],dispatches=[]}){
   const links=new Map();
   for(const d of dispatches)for(const id of new Set(d.checks||[])){
     if(!id)continue;
     if(!links.has(id))links.set(id,[]);
-    links.get(id).push(d);
+    links.get(id).push(forCriterion(d,id));
   }
   return criteria.map((r,i)=>{
     const items=links.get(r.id)||[];
