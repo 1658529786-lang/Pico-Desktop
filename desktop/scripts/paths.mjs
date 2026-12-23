@@ -7,14 +7,16 @@ import {homedir} from 'node:os';
 
 export const desktop=fileURLToPath(new URL('..',import.meta.url));
 export const root=dirname(resolve(desktop));
-export const cache=resolve(process.env.QAH_BUILD_CACHE||join(process.env.LOCALAPPDATA,'QAHD-build'));
+// Source verification also runs on macOS where LOCALAPPDATA is absent.
+const localData=process.env.LOCALAPPDATA||join(homedir(),process.platform==='darwin'?'Library/Caches':'.cache');
+export const cache=resolve(process.env.QAH_BUILD_CACHE||join(localData,'QAHD-build'));
 export const image=join(cache,'image');
 export const rt=join(image,'rt');
 export const app=join(image,'resources','app');
 export const dist=join(desktop,'dist');
 export const version=JSON.parse(readFileSync(join(desktop,'package.json'),'utf8')).version;
 export const exe=join(image,'Pico.exe');
-export const z7=process.env.QAH_7ZIP||[join(process.env.LOCALAPPDATA,'Codex','miniapp-tools','7zip-26.06','7z.exe'),
+export const z7=process.env.QAH_7ZIP||[join(localData,'Codex','miniapp-tools','7zip-26.06','7z.exe'),
   ...[process.env.ProgramFiles,process.env['ProgramFiles(x86)']].filter(Boolean).map(p=>join(p,'7-Zip','7z.exe')),
   ...(process.env.PATH||'').split(delimiter).filter(p=>p&&isAbsolute(p)).map(p=>join(p,'7z.exe'))].find(existsSync)||'7z.exe';
 export const hash=f=>createHash('sha256').update(readFileSync(f)).digest('hex');
