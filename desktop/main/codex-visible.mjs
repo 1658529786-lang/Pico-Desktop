@@ -3,6 +3,7 @@ import {isAbsolute,join,relative} from 'node:path';
 import {lstat,realpath,readFile} from 'node:fs/promises';
 import {codexPolicy,NeedsInput} from './codex-run.mjs';
 import {connectCodex} from './codex-client.mjs';
+import {continueLead} from './lead-continuation.mjs';
 import {atomic,inside,scrub} from './config.mjs';
 import {localFolder} from './materials.mjs';
 import {projectChats} from './codex-chats.mjs';
@@ -188,9 +189,10 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
     signal.throwIfAborted();
     const desktopKey=role==='worker'&&options.desktopKey;
     const linked=desktopKey&&await hasDesktopLink(options);
-    let rpc=await connect(linked||role==='worker'?{...options,queueAccess:true}:options);
+    const leadResume=role==='lead'&&!!resume&&input.length===1;
+    let rpc=await connect(linked||role==='worker'||leadResume?{...options,queueAccess:true,relayOnly:!!linked}:options);
     const {call}=rpc;
-    let early;
+    let early,acquireLead;
     try{
       await chooseGroup(call);
       const scope=desktopKey?{cwd}:{cwd,...codexPolicy};
@@ -208,9 +210,19 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
         if(group.lead!==id)throw mismatch();
         const prior=await read(call,id);
         verifyThread(prior,id,cwd,tag,group.sectionId);
-        if(prior.status?.type==='active')throw Object.assign(new NeedsInput('主会话仍在运行，未重复发送。','dispatch'),{leadActive:true});
-        const loaded=await call('thread/resume',{...scope,threadId:id,excludeTurns:true});
-        verifyThread(loaded?.thread,id,cwd,tag,group.sectionId);
+        if(!leadResume&&prior.status?.type==='active')throw Object.assign(new NeedsInput('主会话仍在运行，未重复发送。','dispatch'),{leadActive:true});
+        acquireLead=async()=>{
+          let loaded;
+          try{loaded=await call('thread/resume',{...scope,threadId:id,excludeTurns:true});}
+          catch(e){
+            if(leadResume&&e?.rpcCode===-32600&&e.writerThreadId===id)return false;
+            throw e;
+          }
+          verifyThread(loaded?.thread,id,cwd,tag,group.sectionId);
+          if(loaded.thread.status?.type==='active')throw mismatch();
+          return true;
+        };
+        if(!leadResume)await acquireLead();
       }else{
         const start={...scope,ephemeral:false,threadSource:tag};
         if(role==='lead'&&!readOnly&&(options.caseLookup||options.caseDesign))
@@ -303,7 +315,24 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
           checkpoint:options.checkpoint,inspect,startWorker,parkOnly:options.parkOnly,
           onQueued:()=>options.onWatch?.({...binding,desktop:true})});
       }
-      const result=await withReceipt(()=>rpc.run({threadId:id,input,...(routine||readOnly?{effort}:{})}));
+      const run=clientUserMessageId=>rpc.run({threadId:id,input,...(routine||readOnly?{effort}:{}),
+        ...(clientUserMessageId&&{clientUserMessageId})});
+      if(leadResume){
+        const verify=async request=>{
+          const current=await read(request,id);
+          verifyThread(current,id,cwd,tag,group.sectionId);
+          return current;
+        };
+        const cleanup=async withdraw=>{
+          // The main pipe may already be aborted. The cleanup pipe can only
+          // verify the original binding and withdraw the unconsumed request.
+          const back=await connect({...options,signal:AbortSignal.timeout(10000),queueAccess:true,progress:()=>{}});
+          try{await withdraw(back.call);}finally{await back.close();}
+        };
+        return await continueLead({call,threadId:id,input,receiptKey:options.leadReceiptKey,
+          verify,acquire:acquireLead,run,cleanup,signal,progress,checkpoint:options.checkpoint,pausing:options.pausing});
+      }
+      const result=await withReceipt(run);
       if(early)early.state='finished';
       return result;
     }finally{

@@ -677,6 +677,9 @@ export async function runPrd({config,rt,home,bin,workflow,upstream,followUpstrea
       return finish('blocked',action.step,[action.message,turn].filter(Boolean).join('\n\n'),{actionRequired:true,reason:'compatManual'});
     if(explicit)return finish('blocked',explicit.step,
       [explicit.instruction,'第 '+explicit.item.attempt+' 轮 · '+explicit.item.summary,turn].filter(Boolean).join('\n\n'),{actionRequired:true,reason:'permission'});
+    if(report?.written&&status.state==='waiting'&&['review','empty','done'].includes(result.dispatchQueue?.action)&&
+       !result.dispatchQueue.running?.length&&result.testingComplete!==true&&result.knowledge?.code==='PENDING')
+      status.step='本轮报告已生成，未覆盖项待补证';
     const summary=[status.step+' · '+intakeStatus(result)+' · '+receipts+' 份派单回执'+(result.runCount?' · '+result.runCount+' 次脚本执行':''),
       breakdown,report?.written?'累计报告已更新，可在任务详情中查看。':'报告暂时无法写入，请保留本次回执。',turn].filter(Boolean).join('\n\n');
     if(!report?.written&&status.state==='finished')return finish('waiting','待生成报告',summary,{reason:'retry'});

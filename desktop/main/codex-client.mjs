@@ -16,9 +16,17 @@ const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.ur
 const interrupted=()=>new NeedsInput('与 Codex 的连接已断开。请先在本需求的会话中确认当前操作，再继续原任务。','retry');
 const unavailable=()=>new NeedsInput('无法创建 Codex 可见会话。请检查 Codex 桌面端和 Pico 随附的 CLI 版本。未转为后台执行。','version');
 
-export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,queueAccess=false,desktopPage,chatRole,preparationSignal,pausing,caseLookup,caseDesign}){
+export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,queueAccess=false,desktopPage,relayOnly=false,chatRole,preparationSignal,pausing,caseLookup,caseDesign}){
   signal.throwIfAborted();
-  const child=spawn(bin,['app-server','--listen','stdio://'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
+  // A linked worker delegates to the verified desktop relay. Allowing a
+  // second Playwright client here can attach a different, empty tab group
+  // under the same session name. Override only this private stdio process.
+  // The empty transport keeps an absent alias valid without launching it.
+  const relay=chatRole==='worker'&&browserAccess&&!readOnly&&(relayOnly||desktopPage?.spec?.name==='pico_desktop_tab');
+  const args=['app-server','--listen','stdio://'];
+  if(relay)for(const alias of ['playwright-extension','playwright_extension'])
+    args.push('-c','mcp_servers.'+alias+'={enabled=false,command=""}');
+  const child=spawn(bin,args,{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
   const pending=new Map();
   let seq=0,buffer='',ended=false,broken,listener,thread,turn,settle,awaitingTurn,unsupported=false;
   let closing=false,exited=false;
@@ -57,7 +65,7 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
     return new Promise((resolve,reject)=>{
       const id=++seq;
       const timer=setTimeout(()=>{pending.delete(id);reject(interrupted());},timeout);
-      pending.set(id,{method,resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});
+      pending.set(id,{method,resumeId:method==='thread/resume'?params.threadId:null,resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});
       if(!send({id,method,params}))fail(interrupted());
     });
   }
@@ -119,6 +127,12 @@ export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=
     if(!req)return;
     pending.delete(msg.id);
     if(msg.error){
+      // Only this exact thread/resume response denotes a competing writer.
+      // Do not infer ownership from a model reply or expose raw RPC errors.
+      if(chatRole==='lead'&&req.resumeId&&msg.error.code===-32600&&msg.error.message==='thread '+req.resumeId+' already has an active writer'){
+        const e=new NeedsInput('Codex 桌面端正在使用原会话，已保留原任务。','dispatch');
+        e.rpcCode=msg.error.code;e.writerThreadId=req.resumeId;req.reject(e);return;
+      }
       const e=msg.error.code===-32601||req.method==='initialize'?unavailable():explainCodex(String(msg.error.message||''));
       e.rpcCode=msg.error.code;req.reject(e);
     }else req.resolve(msg.result);

@@ -33,7 +33,7 @@ export async function inspectKnowledge({id,record,config,rt,signal=AbortSignal.t
 // dispatches have yielded. Never fill evidence on behalf of an executor.
 export function needsKnowledgeReview(plan){
   return plan?.picoStarter!==1&&plan?.registered===true&&plan.knowledgeComplete!==true&&
-    ['empty','done'].includes(plan.dispatchQueue?.action)&&!plan.dispatchQueue.running?.length&&
+    ['empty','done','review'].includes(plan.dispatchQueue?.action)&&!plan.dispatchQueue.running?.length&&
     plan.knowledge?.status==='incomplete'&&['MISSING','STALE'].includes(plan.knowledge.code)&&
     /^[a-f0-9]{64}$/.test(plan.reportDigest)&&(
       plan.criteria?.length>0||plan.runCount>0||plan.dispatches?.length>0);
