@@ -39,7 +39,7 @@ export function readCatalog(bytes){
 
 // Compare the target hashes, not just the blocks downloaded in this delta.
 // Reused blocks must have the same digest when the updater rebuilds the tree.
-export function readArchive(bytes,pin,extract=false){
+export function readArchive(bytes,pin,extract=false,includeTree=false){
   must(bytes.length===pin.packed&&sha(bytes)===pin.archiveSHA256,'Wrong package size or digest');
   const raw=brotliDecompressSync(bytes,{maxOutputLength:pin.payload+32*unit});
   const size=raw.readUInt32LE(4);
@@ -50,12 +50,15 @@ export function readArchive(bytes,pin,extract=false){
     JSON.stringify(meta.from)===JSON.stringify(pin.from)&&JSON.stringify(meta.nodes)===JSON.stringify(pin.nodes)&&
     Array.isArray(meta.files)&&meta.files.length===pin.files&&Array.isArray(meta.links)&&
     meta.links.length===pin.links,'Update contents do not match the signed catalog');
-  const paths=new Set(),files=new Map(),hashes={},sources={};
+  const paths=new Set(),folders=new Set(),files=new Map(),hashes={},sources={};
+  const payload=raw.subarray(8+size);
   function unique(path){
     must(typeof path==='string'&&path.length>0&&path.length<=1024&&!/[\x00-\x1f\\:*?"<>|]/.test(path)&&
-      path.split('/').every(s=>s&&s.length<=255&&!/[. ]$/.test(s)),'Invalid update path');
+      path.split('/').every(s=>s&&s.length<=255&&!/[. ]$/.test(s)&&
+        !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s)),'Invalid update path');
     const lower=path.normalize('NFC').toLowerCase();
     must(!paths.has(lower),'Duplicate file in update');paths.add(lower);
+    for(let i=lower.indexOf('/');i!==-1;i=lower.indexOf('/',i+1))folders.add(lower.slice(0,i));
   }
   let total=0;
   for(const row of meta.files){
@@ -68,10 +71,19 @@ export function readArchive(bytes,pin,extract=false){
       const offset=offsets===null?-1:offsets[i],len=Math.min(unit,length-i*unit);
       must(typeof d==='string'&&/^[a-zA-Z0-9_-]{43}$/.test(d)&&
         Number.isSafeInteger(offset)&&(offset===-1||(offset>=0&&offset+len<=pin.payload)),'Invalid update block');
+      must(Buffer.from(d,'base64url').toString('base64url')===d,'Invalid update digest');
+      if(offset>=0)must(sha(payload.subarray(offset,offset+len))===Buffer.from(d,'base64url').toString('hex'),
+        'Invalid update payload digest');
     }
     total+=length;files.set(path,row);
   }
-  for(const [path] of meta.links)unique(path);
+  for(const [path,dest] of meta.links){
+    unique(path);
+    must(meta.platform==='darwin-arm64'&&typeof dest==='string'&&dest.length<=1024&&
+      !/[\x00-\x1f\\:*?"<>|]/.test(dest)&&dest.split('/').every(s=>s&&s.length<=255&&!/[. ]$/.test(s)),
+      'Invalid update link');
+  }
+  for(const dir of folders)must(!paths.has(dir),'Invalid update directory');
   must(total===pin.total,'Wrong update file total');
   const root=roots[pin.platform];
   for(const name of names){
@@ -87,7 +99,7 @@ export function readArchive(bytes,pin,extract=false){
       if(extract)sources[name]=Buffer.from(content);
     }
   }
-  return {hashes,sources};
+  return {hashes,sources,...(includeTree?{meta,payload,files}:{})};
 }
 
 export function evaluatePair(data,archives,from,commit){
@@ -155,7 +167,8 @@ export function stageOverlay(data,archives,destination){
 }
 
 const host='https://github.com/'+repository+'/releases/download/pico-internal/';
-async function download(name,limit){
+export async function download(name,limit){
+  must(/^Pico-(?:internal\.json|\d+\.\d+\.\d+-(?:win32-x64|darwin-arm64)\.pico)$/.test(name),'Invalid release filename');
   let url=new URL(host+name);
   for(let i=0;i<=4;i++){
     must(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&

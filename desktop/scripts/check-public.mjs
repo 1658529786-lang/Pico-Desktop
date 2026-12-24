@@ -7,9 +7,12 @@ import {checkFixes,isMain} from './fix-guard.mjs';
 
 // Include only the reviewed offline tests when exporting public source.
 // Never copy a local test workspace, captures or other fixture directories.
-export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs','scripts/fix-guard.test.mjs'];
+export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs','scripts/fix-guard.test.mjs','scripts/self-build.test.mjs'];
 export const publicTestCommand='node scripts/check-public.mjs && node --test '+publicTests.join(' ');
-const scripts=['fix-guard.mjs','fix-baselines.json','self-release.mjs','self-1.1.13.json','apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
+const scripts=['fix-guard.mjs','fix-baselines.json','self-release.mjs','self-1.1.13.json',
+  'self-inputs.json','self-base-1.1.13.json','self-mac-seal.json','self-source.mjs','self-windows.mjs',
+  'self-mac.mjs','self-pair.mjs','self-build.mjs','self-publish.mjs',
+  'apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
   'file-pack.mjs','frontend.mjs','installer.nsi','office-runtime.mjs','package.mjs','paths.mjs',
   'compile-update.mjs','replace-installed.mjs','repair-full.mjs','PicoPatch.cs','PicoUpdate.cs','PicoLocks.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
   'signing.mjs','source-snapshot.mjs','start.mjs','unpack.mjs','mac-inputs.json','mac-urls.json','mac_runtime_check.py','fetch-mac.py','package-mac.py','verify-mac.py','smoke-mac.py','release-mac.py','preview-mac.py','preview-mac.command','preview-tools.py','portable-mac.mjs','mac-python.json','mac-manifest.mjs'];
