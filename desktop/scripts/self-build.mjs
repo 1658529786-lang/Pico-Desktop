@@ -118,10 +118,11 @@ async function cli(args){
   const client=posting?github():null;
   if(client)client.checkMain(commit);
   const pair=await buildPair(base);
+  console.log('Mac self-v1 ad-hoc resource seals generated and checked for Pico '+version+'.');
   const dir=existing||writePair(pair,out);
   console.log('Self-v1 '+version+' packages: '+dir);
   if(!commit){
-    console.log('Unsigned build only. No catalog, installation or upload.');return;
+    console.log('Candidate packages only. No signed update catalog, installation or upload.');return;
   }
   check();
   if(!existing){
@@ -143,7 +144,8 @@ async function cli(args){
 }
 if(isMain(import.meta)){
   cli(process.argv.slice(2)).catch(error=>{
-    const msg=error?.message||'';
+    const reason=error?.message||'';
+    const msg=reason.startsWith('Pico #1–5:')?'Protected Pico modules require review. Check the five fixes before packaging.':reason;
     // Never echo a child process command, secret, response body or download URL.
     console.error(/^[\x20-\x7e]{1,190}$/.test(msg)&&!/(?:^Command failed|[\\/:]\/|[a-z]:\\|^ENOENT)/i.test(msg)?
       msg:'Self-v1 release step failed. Check signed inputs, build directory and publisher prerequisites.');

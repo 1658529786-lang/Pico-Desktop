@@ -6,7 +6,7 @@ Pico 是一款 Windows 桌面测试工作台。提交 PRD，确认测试设备�
 
 ## 自用版 1.1.14 构建与发布
 
-1.1.14 包含任务自动接续、资源等待、报告收尾和浏览器原标签恢复修复。维护者可在已配置原签名身份的 Windows 发布机上，从最新 main 生成 Windows x64 与 Mac arm64 两端增量更新。详见[自用版构建与发布](https://github.com/1658529786-lang/Pico-Desktop/blob/main/desktop/BUILD.md)。
+1.1.14 包含任务自动接续、资源等待、报告收尾和浏览器原标签恢复修复。维护者在配置好原签名身份的 Windows 发布机上，拉取最新 main 并执行 `npm --prefix desktop run self:release`，即可生成并发布 Windows x64 与 Mac arm64 增量更新。常规版本和共用模块更新会自动生成 Mac 本地签名，无需逐版操作 Mac。详见[自用版构建与发布](https://github.com/1658529786-lang/Pico-Desktop/blob/main/desktop/BUILD.md)。
 
 源码版本与已发布安装包分别维护。自用版客户端以 [pico-internal](https://github.com/1658529786-lang/Pico-Desktop/releases/tag/pico-internal) 的签名清单为准。
 
