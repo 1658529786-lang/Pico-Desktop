@@ -1,17 +1,16 @@
-// The installed Mac worker requires a valid ad-hoc signature. Use Apple's
-// codesign on a fresh tree. Windows only replays the reviewed output for
-// the exact same files. No credential, certificate or installed app is edited.
+// Portable builds take only the reviewed Pico self-v1 template and source.
+// The optional Mac comparison uses Apple's codesign on disposable copies.
 import {execFileSync,spawnSync} from 'node:child_process';
 import {lstatSync,mkdirSync,mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve,relative,sep} from 'node:path';
 import {deflateRawSync,inflateRawSync} from 'node:zlib';
 import {blockSize,digest} from '../main/file-pack.mjs';
-import {isMain,must,readRegular,sha} from './fix-guard.mjs';
-import {MAC,appEdits,application,base,baseVersion,block,contentID,readPair,scripts,settings,version,whole} from './self-source.mjs';
+import {baseline,isMain,must,names,readRegular,sha} from './fix-guard.mjs';
+import {MAC,appEdits,application,base,baseVersion,block,contentID,readPair,
+  root as appRoot,scripts,settings,version,whole} from './self-source.mjs';
+import {bundles,sealMac,templateVersion} from './self-mac-adhoc.mjs';
 
-const helpers=['',' (GPU)',' (Plugin)',' (Renderer)'].map(s=>'Pico Helper'+s);
-const bundles=[...helpers.map(name=>['Contents/Frameworks/'+name+'.app/',name]),['','Pico']];
 const sealedFiles=bundles.flatMap(([root,name])=>[root+'Contents/MacOS/'+name,root+'Contents/_CodeSignature/CodeResources']);
 const slice=24576;
 const dict=(old,i)=>old.subarray(Math.max(0,i-4096),i+slice+4096);
@@ -37,14 +36,14 @@ export function restoreSeal(old,delta){
   must(sha(bytes)===delta.after,'Incorrect macOS signing record');
   return bytes;
 }
-function macInputs(archive,changes){
+function macInputs(archive,changes,target=version){
   const result=appEdits(changes,MAC);
   for(const [root] of bundles){
     const key=root+'Contents/Info.plist',xml=whole(archive,key).toString();
     const old='<string>'+baseVersion+'</string>';
     must(xml.split(old).length===3&&['CFBundleVersion','CFBundleShortVersionString'].every(name=>
       xml.replace(/\s/g,'').includes('<key>'+name+'</key>'+old)),'Unexpected app version in Info.plist');
-    result.set(key,Buffer.from(xml.replaceAll(old,'<string>'+version+'</string>')));
+    result.set(key,Buffer.from(xml.replaceAll(old,'<string>'+target+'</string>')));
   }
   return result;
 }
@@ -53,14 +52,41 @@ function reviewedRecord(){
   must(sha(bytes)===settings.macSealSHA256,'Mac signing record has not been reviewed');
   return JSON.parse(bytes);
 }
-export function macEdits(archive,changes,record=reviewedRecord()){
-  const result=macInputs(archive,changes);
-  must(record.format===1&&record.version===version&&record.platform===MAC&&
-    record.base===base.platforms[MAC].archiveSHA256&&record.inputs===contentID(result)&&
-    Object.keys(record.signed).length===sealedFiles.length,
-    'The Mac seal is stale. Prepare and verify a new one on Apple silicon.');
-  for(const key of sealedFiles)result.set(key,restoreSeal(whole(archive,key),record.signed[key]));
-  return result;
+function restoreTemplate(archive,record){
+  must(record.format===1&&record.version===templateVersion&&record.platform===MAC&&
+    record.base===base.platforms[MAC].archiveSHA256&&Object.keys(record.signed).length===sealedFiles.length,
+    'Unexpected Mac signing template');
+  return new Map(sealedFiles.map(k=>[k,restoreSeal(whole(archive,k),record.signed[k])]));
+}
+
+export function checkMacInputs(changes){
+  const allowed=new Set([...Object.keys(settings.files),...settings.additional,'package.json']);
+  for(const [file,data] of changes){
+    must(allowed.has(file)&&Buffer.isBuffer(data)&&(file==='package.json'||
+      /^(?:main|shared|upstream(?:\/lib)?)\/[a-z][a-z0-9-]*\.(?:mjs|cjs)$/.test(file)),
+      'Unreviewed Mac resource: '+file);
+  }
+  const pkg=JSON.parse(changes.get('package.json')||'{}');
+  must(pkg.version===version&&pkg.productName==='Pico'&&pkg.picoUpdateChannel==='self-v1'&&
+    changes.has('main/release-notes.mjs'),'Missing or mismatched Mac release metadata');
+  for(const name of names){
+    const bytes=changes.get('main/'+name);
+    must(bytes&&sha(bytes)===baseline.self[name],'Unreviewed Mac fix: '+name);
+  }
+}
+
+export function macEdits(archive,changes){
+  must(archive.meta.platform===MAC&&archive.meta.version===baseVersion,'Wrong Mac release base');
+  checkMacInputs(changes);
+  const prefix=appRoot(MAC),expected=new Set(changes.keys());
+  for(const key of archive.files.keys())if(key.startsWith(prefix))expected.add(key.slice(prefix.length));
+  const record=reviewedRecord(),template=restoreTemplate(archive,record);
+  const referenceInfo=macInputs(archive,new Map(),templateVersion),edits=macInputs(archive,changes);
+  const referenceBuild=contentID(edits)===record.inputs;
+  sealMac(template,referenceInfo,edits,changes,expected);
+  if(referenceBuild)for(const [k,b] of template)
+    must(edits.get(k).equals(b),'Portable signature differs from the native reference: '+k);
+  return edits;
 }
 
 function codesign(app,...args){
@@ -82,7 +108,7 @@ export function verifyApp(app){
 // Reuse only authenticated blocks, never follow symlinks or copy extra
 // material from the Mac installation. All writes are in the private temp tree.
 function stage(archive,source,target,edits){
-  must([baseVersion,version].includes(verifyApp(source)),'Use a matching self-v1 Mac base');
+  must([baseVersion,settings.previous,version].includes(verifyApp(source)),'Use a matching self-v1 Mac base');
   const pending=new Map(edits);
   const put=(name,bytes,mode)=>{
     const dst=join(target,name);
@@ -113,7 +139,8 @@ function stage(archive,source,target,edits){
   }
 }
 export function createRecord(archive,changes,source){
-  must(process.platform==='darwin'&&process.arch==='arm64','Prepare new signing records on an Apple silicon Mac');
+  must(process.platform==='darwin'&&process.arch==='arm64','Optional native comparison needs an Apple silicon Mac');
+  const portable=macEdits(archive,changes);
   const temp=mkdtempSync(join(realpathSync(tmpdir()),'Pico-self-seal-'));
   const app=join(temp,'Pico.app'),edits=macInputs(archive,changes);
   try{
@@ -124,21 +151,21 @@ export function createRecord(archive,changes,source){
     const signed={};
     for(const k of sealedFiles)signed[k]=sealDelta(whole(archive,k),readRegular(join(app,k),32*blockSize));
     const record={format:1,platform:MAC,version,base:base.platforms[MAC].archiveSHA256,inputs:contentID(edits),signed};
-    const restored=macEdits(archive,changes,record);
-    for(const [name,b] of restored)must(readRegular(join(app,name),32*blockSize).equals(b),'Mac signing round-trip failed');
-    // Independently reconstruct from the portable record and recheck macOS.
+    for(const [name,b] of portable)must(readRegular(join(app,name),32*blockSize).equals(b),
+      'Portable and native Mac signatures differ: '+name);
+    // Rebuild independently using just what the Windows build would ship.
     const rebuilt=join(temp,'Rebuilt','Pico.app');
-    stage(archive,realpathSync(source),rebuilt,restored);
-    must(verifyApp(rebuilt)===version,'Reconstructed Mac signature mismatch');
+    stage(archive,realpathSync(source),rebuilt,portable);
+    must(verifyApp(rebuilt)===version,'Portable Mac signature mismatch');
     return record;
   }finally{rmSync(temp,{recursive:true,force:true});}
 }
 if(isMain(import.meta)){
   const [app,out,dir='--github']=process.argv.slice(2);
   must(app&&out&&process.argv.length<=5&&!lstatSync(resolve(out),{throwIfNoEntry:false}),
-    'Use self-mac.mjs <Pico.app> <new-record.json> [base-package-directory]');
+    'Use self-mac.mjs <Pico.app> <comparison.json> [base-package-directory]');
   const archives=await readPair(base,dir,true);
   const record=createRecord(archives[MAC],application(archives),app);
   writeFileSync(resolve(out),JSON.stringify(record)+'\n',{flag:'wx'});
-  console.log('Mac ad-hoc signature and reconstructed '+version+' app verified. Review the new record before committing.');
+  console.log('Verified '+version+' against Apple codesign and the rebuilt app. Keep the fixed template unchanged.');
 }

@@ -3,15 +3,19 @@
 // No test signs a production message, contacts a publisher or installs Pico.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,realpathSync,rmSync,existsSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,existsSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+import {checkedSources} from './check-public.mjs';
 import {brotliDecompressSync} from 'node:zlib';
 import {spawnSync} from 'node:child_process';
 import {sha,readRegular} from './fix-guard.mjs';
 import {platforms,readArchive,readCatalog} from './self-release.mjs';
 import {base,baseVersion,settings,pinDocument,notes,manifest,version,WIN,MAC,block,whole,readPair,application,root,scripts} from './self-source.mjs';
-import {sealDelta,restoreSeal,macEdits} from './self-mac.mjs';
+import {sealDelta,restoreSeal,macEdits,checkMacInputs} from './self-mac.mjs';
+import {bundles,templateVersion} from './self-mac-adhoc.mjs';
 import {versionResource} from './self-windows.mjs';
 import {buildPair,payloadFor,messageFor,checkReuse,verifySigned} from './self-pair.mjs';
 import {snapshot,switchCatalog,previousName,stagedName} from './self-publish.mjs';
@@ -20,7 +24,14 @@ import {writePair} from './self-build.mjs';
 const commit=settings.origin;
 test('signed base and reviewed Mac record are separate from the public installer',()=>{
   const descriptor=JSON.parse(readRegular(join(scripts,'self-mac-seal.json')));
-  assert.equal(descriptor.version,version);
+  assert.equal(descriptor.version,templateVersion);
+  assert.equal(descriptor.platform,MAC);
+  assert.equal(bundles.length,5);
+  assert.equal(Object.keys(descriptor.signed).length,10);
+  for(const [prefix,name] of bundles){
+    assert.ok(descriptor.signed[prefix+'Contents/MacOS/'+name]);
+    assert.ok(descriptor.signed[prefix+'Contents/_CodeSignature/CodeResources']);
+  }
   assert.equal(descriptor.base,base.platforms[MAC].archiveSHA256);
   assert.equal(sha(readRegular(join(scripts,'self-mac-seal.json'))),settings.macSealSHA256);
   assert.equal(readCatalog(pinDocument).version,baseVersion);
@@ -46,6 +57,23 @@ test('portable Mac records bind both original and signed output bytes',()=>{
   assert.throws(()=>restoreSeal(updated,diff));
   assert.throws(()=>restoreSeal(old,{...diff,after:sha(old)}));
   assert.throws(()=>restoreSeal(old,{...diff,length:34*1024**2}));
+});
+test('portable signing accepts only the reviewed app inputs and the self-v1 version',()=>{
+  for(const file of ['../Info.plist','main/unknown.mjs','main/name&x.mjs','shared/update-key.json',
+    'Contents/MacOS/Pico','main/a/../agents.mjs','ui/index.html','assets/mark.svg']){
+    assert.throws(()=>checkMacInputs(new Map([[file,Buffer.from('test')]])),/Unreviewed Mac resource/);
+  }
+  for(const meta of [{version:baseVersion,picoUpdateChannel:'self-v1'},{version,picoUpdateChannel:'public'}]){
+    const inputs=new Map([['package.json',Buffer.from(JSON.stringify({productName:'Pico',...meta}))],
+      ['main/release-notes.mjs',Buffer.from('test')]]);
+    assert.throws(()=>checkMacInputs(inputs),/metadata/);
+  }
+});
+test('missing reviewed fixes and an incorrect base stop before generating Mac seals',()=>{
+  const inputs=new Map([['package.json',Buffer.from(JSON.stringify({productName:'Pico',version,picoUpdateChannel:'self-v1'}))],
+    ['main/release-notes.mjs',Buffer.from('test')]]);
+  assert.throws(()=>checkMacInputs(inputs),/Unreviewed Mac fix/);
+  assert.throws(()=>macEdits({meta:{platform:WIN,version:baseVersion}},inputs),/Wrong Mac release base/);
 });
 test('unknown Windows version resources are never stamped',()=>{
   assert.throws(()=>versionResource(Buffer.alloc(512),baseVersion,version));
@@ -137,7 +165,7 @@ test('official base to target, both platforms, no signer or installation',{skip:
     file[0]^=1;assert.throws(()=>readArchive(file,pin));
   }
   const changes=application(old);changes.set('main/unknown.mjs',Buffer.from('new source'));
-  assert.throws(()=>macEdits(old[MAC],changes),/seal is stale/);
+  assert.throws(()=>macEdits(old[MAC],changes),/Unreviewed Mac resource/);
   const win=pair.targets[WIN],mac=pair.targets[MAC];
   assert.match(whole(win,'.pico.ini').toString(),new RegExp('version='+version.replaceAll('.','\\.')));
   const row=win.files.get('Pico.exe'),before=old[WIN].files.get('Pico.exe');
@@ -154,4 +182,59 @@ test('official base to target, both platforms, no signer or installation',{skip:
   assert.equal(whole(mac,'Contents/Info.plist').toString().split('<string>'+version+'</string>').length,3);
   assert.equal(mac.meta.links.length,old[MAC].meta.links.length);
   assert.throws(()=>verifySigned(pinDocument,pair,commit));
+});
+
+// Exercise the next release with an untouched native template, a changed
+// shared module and a new one. Import only the reviewed temporary export.
+test('Windows build path reseals a new version without Mac tools or a new record',{skip:!input},async t=>{
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'Pico-next-test-')));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const [major,minor,patch]=version.split('.').map(Number);
+  const next=patch<99?[major,minor,patch+1].join('.'):[major,minor+1,10].join('.');
+  const source=checkedSources(),extra='main/pico-next-fixture.mjs',body=Buffer.from("export const example=42;\n");
+  const change=(name,edit)=>{
+    const key='desktop/'+name,value=JSON.parse(source.get(key));
+    edit(value);source.set(key,Buffer.from(JSON.stringify(value)));
+  };
+  change('package.json',p=>{p.version=next;});
+  change('package-lock.json',p=>{p.version=p.packages[''].version=next;});
+  change('scripts/self-inputs.json',s=>{s.previous=version;s.additional.push(extra);});
+  const history='desktop/main/release-notes.mjs';
+  source.set(history,Buffer.from(source.get(history).toString().replace('const history=new Map([',
+    'const history=new Map([\n  ['+JSON.stringify(next)+',["Portable build test"]],')));
+  source.set('desktop/'+extra,body);
+  const shared='desktop/main/agents.mjs';
+  source.set(shared,Buffer.concat([source.get(shared),Buffer.from('\n// portable test\n')]));
+  for(const [name,data] of source){
+    const file=join(dir,name);mkdirSync(dirname(file),{recursive:true});
+    writeFileSync(file,data,{flag:'wx'});
+  }
+  const template=join(dir,'desktop/scripts/self-mac-seal.json');
+  const module=await import(pathToFileURL(join(dir,'desktop/scripts/self-pair.mjs')));
+  const target=await module.buildPair(input==='--github'?input:resolve(input));
+  assert.equal(sha(readRegular(template)),settings.macSealSHA256);
+  for(const id of platforms){
+    assert.equal(target.pins[id].version,next);
+    assert.ok(target.pins[id].from.includes(version));
+    assert.deepEqual(whole(target.targets[id],root(id)+extra),body);
+    assert.deepEqual(whole(target.targets[id],root(id)+'main/agents.mjs'),source.get(shared));
+  }
+  const mac=target.targets[MAC],xml=whole(mac,'Contents/_CodeSignature/CodeResources').toString();
+  for(const [file,bytes] of [[extra,body],['main/agents.mjs',source.get(shared)]]){
+    assert.equal(xml.split('<key>Resources/app/'+file+'</key>').length,3);
+    for(const algo of ['sha1','sha256'])assert.ok(xml.includes(createHash(algo).update(bytes).digest('base64')));
+  }
+  // Read the two slots independently, including the child cdhash bindings.
+  for(const [prefix,name] of bundles){
+    const binary=whole(mac,prefix+'Contents/MacOS/'+name);
+    const offset=binary.readUInt32LE(24+binary.readUInt32LE(20));
+    const at=offset+binary.readUInt32BE(offset+16);
+    const cd=binary.subarray(at,at+binary.readUInt32BE(at+4)),start=cd.readUInt32BE(16);
+    if(prefix)assert.ok(xml.includes('cdhash H"'+sha(cd).slice(0,40)+'"'));
+    for(const [n,file] of [[1,'Info.plist'],[3,'_CodeSignature/CodeResources']]){
+      const data=whole(mac,prefix+'Contents/'+file);
+      if(n===1)assert.equal(data.toString().split('<string>'+next+'</string>').length,3);
+      assert.equal(cd.subarray(start-32*n,start-32*(n-1)).toString('hex'),sha(data));
+    }
+  }
 });
