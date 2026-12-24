@@ -62,3 +62,69 @@ python3 scripts/release-mac.py "$ZIP" --arch arm64 --sha256 "$SHA256" --identity
 ```
 
 正式发布前在干净 Mac 上验证安装的应用，运行 `smoke-mac.py` 时去掉 `--local-preview`。Mac 自动更新使用独立渠道和对应架构的签名清单。在已有发布密钥的 Windows 构建账号下，将公证后的 ZIP 与同名 `.release.json` 放进独立目录，执行 `node scripts/mac-manifest.mjs Pico-1.1.7-macOS-arm64.zip arm64 1.1.7`，复核清单与分块索引。工具不会上传文件。版本号应高于目标客户机当前版本才会触发自动升级。预览包禁止作为自动更新包发布。
+
+## 合并后如何验证五项修复
+
+[PR #6](https://github.com/1658529786-lang/Pico-Desktop/pull/6) 处理主会话接续、后继派单、资源等待、报告收尾和原标签恢复。公开源码和自用增量版使用不同的浏览器适配器。两个渠道共用测试，分别核对 10 个相关模块。下面的命令以 `desktop` 为工作目录。
+
+### 公开工作台
+
+- `npm test` 包含源码检查和常规回归。`scripts/build.mjs` 在复制前后核对模块，`scripts/package.mjs` 也检查已有 Windows 镜像，包括 `--skip-build`。`scripts/package-mac.py` 在创建 ZIP 之前用 Node 24 检查所选 Windows 镜像中的应用文件。
+- `scripts/fix-baselines.json` 记录已复核的文件摘要。修改受保护文件时，先检查实际差异，分别在目标渠道上运行下列回归并复核两端镜像，再提交对应渠道的新摘要。不要用候选文件自动改写基准，也不要将一个渠道的文件直接覆盖到另一个渠道。
+- Node 脚本按原始文件字节比较，须保留仓库的换行规则。只改没有受保护的文件或新产品版本号不会触发这项检查。
+
+### 自用增量渠道
+
+`pico-internal` 是分发标签。客户端读取该标签下的 `Pico-internal.json`，核实签名后选择 `win32-x64` 或 `darwin-arm64` 对应的增量包。发布标签指向的 Git 提交本身不足以证明制品来源。合并仓库不会改变已经发布的清单或推送安装包。
+
+1. 在可信构建机准备经过授权的自用版构建工程。`PAIR` 为包含签名清单和同版两份 `.pico` 的目录。`port` 仅支持原始的 1.1.13。它检查清单签名、两个包的摘要和两端旧模块的一致性，再在全新目录写出 10 个复核过的主程序文件。命令不会执行下载的代码，不会覆盖旧目录，也不会修改已安装应用。
+
+```sh
+node scripts/self-release.mjs port "$PAIR" "$NEW_OUTPUT"
+```
+
+2. 构建者复核输出后，在独立的自用版构建目录中合入 `main/` 下的这 10 个模块。保留该渠道的其余源码、升级逻辑和发布身份。后续版本应从已合入改动的源码继续构建。不要对新版或已签名的应用强行重放旧版补丁。
+3. 将 `APP` 设为待发布镜像中的 `resources/app` 或 `Contents/Resources/app`。验证两端应用代码，使用可信客户端路径在隔离目录中运行完整回归。普通 `npm test` 会跳过需要显式客户端或 1.1.13 原包的集成测试。以下最后一条命令使用 1.1.13 的原始分发包作为回归输入。
+
+```sh
+node scripts/fix-guard.mjs self "$APP"
+node scripts/continuation.test.mjs "$APP/main" "$PICO_CODEX" "$DESKTOP_CODEX"
+node scripts/native-pickup.test.mjs "$APP/main" "$PICO_CODEX" "$DESKTOP_CODEX"
+node scripts/tab-recovery.test.mjs "$APP/main"
+node scripts/fix-guard.test.mjs "$PAIR"
+```
+
+4. 按原发布流程生成更高版本、可从目标旧版升级的 Windows 和 Mac 增量包。由原发布环境在签名前向清单的 payload 写入 `source`，其 `repository` 为 `1658529786-lang/Pico-Desktop`，`ref` 为 `refs/heads/main`，`commit` 为构建实际使用的完整提交号。仅当构建输入确实对应该提交时才可填写。若还有外部工程，应另行记录其版本及产物来源，不能将公开提交当成整个外部工程的证明。私钥和完整运行环境不随本仓库分发。
+5. 在上传前，对签名后的两个新包和清单执行下面的检查，将非零退出状态作为停止发布的条件。`APPROVED_SHA` 从审定的主分支构建记录独立取得。发布完成后用相同参数核对 GitHub 返回的文件。不要复用旧版本号，也不要在签名后编辑清单。
+
+```sh
+node scripts/self-release.mjs check "$NEW_PAIR" 1.1.13 "$APPROVED_SHA"
+node scripts/self-release.mjs check --github 1.1.13 "$APPROVED_SHA"
+```
+
+`check` 返回 0 表示本次检查通过，1 表示版本、升级起点、受保护模块或指定的来源不匹配，2 表示检查未完成。仅查看当前已发布包可用 `npm run check:updates`。省略提交号时不会认定已核实分支来源。签名验证和文件比对不能替代实际升级验收，也不会打开、安装或发布软件。
+
+这套检查不持有签名权限，不负责构建自用版的其余运行环境。外部发布入口必须显式调用检查并处理退出状态，仓库内的脚本无法阻止未接入的外部工具上传制品。
+
+### Windows 上准备 1.1.13 自用版修复文件
+
+在 Windows x64 构建机使用 Node.js 24 和 PowerShell。以下命令从仓库根目录运行。它们只需 Node.js，输出目录必须尚不存在。若已保留原签名清单和两个原包，将 `--github` 替换为该目录。在线模式只在 `pico-internal` 仍为 1.1.13 时适用。
+
+```powershell
+$Overlay = Join-Path (Get-Location) "pico-self-1.1.13-overlay"
+node .\desktop\scripts\self-release.mjs port --github "$Overlay"
+if ($LASTEXITCODE -ne 0) { throw "Cannot prepare the verified 1.1.13 source files" }
+node .\desktop\scripts\fix-guard.mjs self-overlay "$Overlay"
+if ($LASTEXITCODE -ne 0) { throw "Unexpected source files" }
+```
+
+`self-overlay` 只核对独立输出目录内 `main` 下的 10 个源文件。请在原自用版构建工程的新分支中审查后合入，勿将这些文件直接复制到安装目录。只具备公开工程时可以构建公开版本，但不能按此流程生成原自用渠道的可安装更新。
+
+签名仍在原发布环境执行。将 `$NewPair` 设为新签名清单和两个新包所在的目录，`$ApprovedSha` 设为已经审定的实际主分支提交。在原上传操作之前执行以下命令，失败时停止。Windows 打包不依赖 Mac 的 Developer ID。原自用渠道仍要求清单同时包含两端的发行信息。
+
+```powershell
+if (-not (Test-Path -LiteralPath $NewPair -PathType Container)) { throw "Missing signed update pair" }
+if ($ApprovedSha -cnotmatch "^[0-9a-f]{40}$") { throw "Missing approved main commit" }
+node .\desktop\scripts\self-release.mjs check "$NewPair" 1.1.13 "$ApprovedSha"
+if ($LASTEXITCODE -ne 0) { throw "Do not publish this update" }
+```
