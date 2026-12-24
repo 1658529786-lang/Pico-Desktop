@@ -2,13 +2,13 @@
 import fs from 'node:fs';
 import {dirname,join} from 'node:path';
 import {cache,version} from './paths.mjs';
-import {checkedSources} from './check-public.mjs';
+import {checkedSources,publicTestCommand} from './check-public.mjs';
 const source=checkedSources();
 const root=join(cache,'source');
 fs.mkdirSync(root,{recursive:true});
 const out=fs.mkdtempSync(join(root,'Pico-Desktop-'+version+'-'));
 const pkg=JSON.parse(source.get('desktop/package.json'));
-pkg.scripts.test='node scripts/check-public.mjs';
+pkg.scripts.test=publicTestCommand;
 delete pkg.scripts.e2e;
 source.set('desktop/package.json',Buffer.from(JSON.stringify(pkg,null,2)+'\n'));
 source.set('README.md',source.get('desktop/PUBLIC.md'));

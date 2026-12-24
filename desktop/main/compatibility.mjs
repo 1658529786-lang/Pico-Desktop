@@ -1,6 +1,7 @@
 // On-demand compatibility work. No polling or GitLab request on a healthy
 // dispatch. A task never treats another task's result as its own evidence.
 import {setTimeout as delay} from 'node:timers/promises';
+import {tabScopeMarker} from './tab-recovery.mjs';
 import {hash} from './config.mjs';
 import {incidentStore} from './compatibility-store.mjs';
 import {guideFor,guideNote} from './compatibility-guides.mjs';
@@ -22,6 +23,10 @@ const validKind=(component,kind)=>Object.hasOwn(labels,kind)&&componentFor(kind)
 export function classifyFailure(row){
   if(!row?.current||!row.receiptDigest||!row.receiptPath||row.canceled||row.stopped||
      !['BLOCKED','ERROR'].includes(row.status)||row.verification==='whitebox')return;
+  // A confirmed visibility boundary cannot be repaired by starting more
+  // extension sessions. Keep this receipt for review and run independent work.
+  if(['operations-web','patient-h5'].includes(row.scenario)&&typeof row.summary==='string'&&
+     (row.summary===tabScopeMarker||row.summary?.startsWith(tabScopeMarker+' ')))return;
   const text=[row.summary,row.operation,row.actual,...(row.risks||[]),...(row.openQuestions||[])].join(' ').slice(0,6000);
   if(repeatedWrite.test(text)||nonTechnical.test(text)||actionRequired.test(text))return;
   const code=/^PICO_ENV\s+([A-Z_]{3,24})\s+(PRE_ACTION|READ_ONLY)\b/.exec(row.summary||'');

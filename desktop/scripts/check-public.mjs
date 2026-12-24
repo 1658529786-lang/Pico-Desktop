@@ -5,6 +5,10 @@ import {join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {desktop} from './paths.mjs';
 
+// Include only the reviewed offline tests when exporting public source.
+// Never copy a local test workspace, captures or other fixture directories.
+export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs'];
+export const publicTestCommand='node scripts/check-public.mjs && node --test '+publicTests.join(' ');
 const scripts=['apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
   'file-pack.mjs','frontend.mjs','installer.nsi','office-runtime.mjs','package.mjs','paths.mjs',
   'compile-update.mjs','replace-installed.mjs','repair-full.mjs','PicoPatch.cs','PicoUpdate.cs','PicoLocks.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
@@ -15,7 +19,7 @@ const starter=['agent.mjs','AGENTS.md','TESTING.md','qa-service.mjs','regression
   'work/runtime-paths.mjs','work/read-pico-material.py','work/check-android-connection.mjs','work/check-ios-connection.mjs',
   'work/start-appium-http.mjs','work/android-appium-session.mjs','work/ios-execution-lock.mjs','work/ios-native-touch.mjs',
   'work/appium-toolchain.mjs','work/android-helpers.mjs'];
-const files=['Pico上游接口对接文档.md','assets/mark.svg','Pico-使用指南.md','Pico-Mac-使用指南.md','PUBLIC.md','BUILD.md','package.json','package-lock.json',
+const files=[...publicTests,'Pico上游接口对接文档.md','assets/mark.svg','Pico-使用指南.md','Pico-Mac-使用指南.md','PUBLIC.md','BUILD.md','package.json','package-lock.json',
   ...scripts.map(x=>'scripts/'+x),...runtime.map(x=>'runtime/'+x),...starter.map(x=>'starter/'+x)];
 const rules={
   main:/^[a-z][a-z0-9-]*\.(mjs|cjs)$/,shared:/^(?:attention\.mjs|requirements\.mjs|acceptance\.mjs|local-tools\.mjs|web-accounts\.mjs|source-refs\.mjs|prd-links\.mjs|hud-options\.mjs|schema\.mjs|update-key\.json)$/,
@@ -42,6 +46,9 @@ export function checkedSources(){
       throw Error('发布文件中发现可疑内容 '+file);
     }
     out.set('desktop/'+file,bytes);
+  }
+  for(const name of ['lead-continuation','tab-recovery']){
+    if(!out.has('desktop/main/'+name+'.mjs'))throw Error('Missing required desktop source: '+name);
   }
   return out;
 }

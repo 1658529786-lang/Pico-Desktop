@@ -12,7 +12,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
-    "test": "node scripts/check-public.mjs",
+    "test": "node scripts/check-public.mjs && node --test scripts/continuation.test.mjs scripts/tab-recovery.test.mjs scripts/native-pickup.test.mjs",
     "package": "node scripts/package.mjs",
     "runtime": "node scripts/runtime.mjs"
   },
