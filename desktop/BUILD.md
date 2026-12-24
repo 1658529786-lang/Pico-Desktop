@@ -4,7 +4,7 @@
 
 ## 自用版 1.1.14 双端增量更新
 
-在已配置发布身份的 Windows x64 电脑上，使用 Git、Node.js 24、npm 和已通过 GitHub CLI 登录的原发布账号。在仓库根目录运行以下命令。最后一条命令会向自用渠道发布，只有获得发布授权并通过验收后才能执行。
+常规更新只需 Windows 发布机。在已配置发布身份的 Windows x64 电脑上，使用 Git、Node.js 24、npm 和已通过 GitHub CLI 登录的原发布账号。在仓库根目录运行以下命令。最后一条命令会向自用渠道发布，只有获得发布授权并通过验收后才能执行。
 
 ```powershell
 git switch main
@@ -15,7 +15,7 @@ npm --prefix desktop run self:release
 if ($LASTEXITCODE -ne 0) { throw "Check the release log before retrying" }
 ```
 
-这条命令同时生成 Windows x64 和 Apple Silicon 的更新包，用原自用版身份签名，上传两端包并回读，最后切换 `pico-internal` 的 `Pico-internal.json` 并从客户端入口复核。仅合并 Git 提交或上传代码不会让其他机器收到更新。使用 GitHub 渠道的自用版客户端在清单生效后可检查更新。选择共享目录的客户端从已指定的目录读取同版签名清单和两端增量包。公开版、Intel Mac 和首次安装不走这条路径。
+这条命令自动生成 Mac 应用的本地签名、Windows x64 和 Apple Silicon 的增量包。随后用原自用版身份签发更新清单，上传两端包并回读，最后切换 `pico-internal` 的 `Pico-internal.json` 并从客户端入口复核。仅合并 Git 提交或上传代码不会让其他机器收到更新。使用 GitHub 渠道的自用版客户端在清单生效后可检查更新。选择共享目录的客户端从已指定的目录读取同版签名清单和两端增量包。公开版、Intel Mac 和首次安装不走这条路径。
 
 ### 只构建或分阶段执行
 
@@ -23,8 +23,8 @@ if ($LASTEXITCODE -ne 0) { throw "Check the release log before retrying" }
 
 | 从仓库根目录执行 | 结果 |
 | --- | --- |
-| `npm --prefix desktop run self:build` | 仅生成候选包和 `build-info.json`，不签名、不上传。 |
-| `npm --prefix desktop run self:sign` | 在干净的 Windows main 上重新构建并签名，输出适合在隔离目录验收的同版文件，不上传。 |
+| `npm --prefix desktop run self:build` | 生成候选包、Mac 本地签名和 `build-info.json`，不签发更新清单，不上传。 |
+| `npm --prefix desktop run self:sign` | 在干净的 Windows main 上重新构建并签发清单，输出适合在隔离目录验收的同版文件，不上传。 |
 | `npm --prefix desktop run self:publish -- --signed "D:\PicoSigned"` | 复建并逐字节核对指定目录的两个包，复验清单签名、main 提交、版本和两端升级起点，再发布。 |
 | `npm --prefix desktop run self:release` | 在原 Windows 发布机执行完整构建、签名、上传和回读。 |
 
@@ -50,15 +50,24 @@ node desktop/scripts/self-release.mjs check --github 1.1.13 "$ApprovedSha"
 if ($LASTEXITCODE -ne 0) { throw "Live update not confirmed" }
 ```
 
-核对时需要使用实际发布对应的 main 提交。仅检查本地签名目录，将 `--github` 换成对应目录。验收需在 Windows x64 和 Apple 芯片 Mac 的隔离用户环境执行真实 1.1.13 升级，核对签名、重启、版本号、原有任务及原标签恢复，不要在工作中的安装目录试装。
+核对时需要使用实际发布对应的 main 提交。仅检查本地签名目录，将 `--github` 换成对应目录。发布后的客户端入口回读能验证线上清单和两份包。记录真机升级结果时需另行在隔离环境核对签名、重启、版本号、原有任务及原标签恢复。不要在工作中的安装目录试装。
 
-### 后续修复和 Mac 签名记录
+### 后续版本如何自动生成 Mac 本地签名
 
-- 本次 1.1.14 的 Mac 签名差异已随源码提交。Windows 直接构建这组已审定的内容，不需要访问 Mac 或 Apple 证书。签名记录只适用于完全相同的应用内容。
-- Windows 和 Mac 的共同改动通过同一仓库评审。与基线相同的共用模块可直接提交新版源码。新增共同模块需列入 `self-inputs.json` 的 `additional`。渠道实现不同的文件必须单独移植，未适配、受保护模块回退或版本不匹配时停止打包。不要把用户数据、安装目录、运行日志或本机配置作为构建输入提交。
-- 生成新版本时同步调整 `desktop/package.json`、锁文件、发布说明和 `self-inputs.json` 的 `previous`。现有构建器针对 1.1.13 基线及等宽的 Windows 版本资源，程序容器、运行环境或版本字段宽度发生变化时需要重新审定基线。
-- 版本或应用文件变动后，在 Apple 芯片 Mac 上使用可信的 1.1.13 自用版应用，执行 `npm --prefix desktop run self:mac -- /Applications/Pico.app ./new-seal.json`。脚本只在临时目录中重建并签名，再从签名记录重建第二份应用并执行严格验证。核对通过后把新记录作为 `desktop/scripts/self-mac-seal.json`，在 `self-inputs.json` 中登记该文件的 `macSealSHA256`，随改动一同评审并合入。旧签名不能复用于不同内容。
-- 完整回归在 `desktop` 下运行 `npm ci` 和 `npm test`。另用 `node scripts/self-build.test.mjs --github` 验证官方双端基线，或传入上述离线目录。运行需要指定原生客户端的测试时请保留独立的测试环境。离线测试不会发布。
+常规版本更新和已支持的应用模块变动均由 Windows 的 `self:release` 完成。无需运行 Mac、远程登录 Mac 或逐版提交签名记录。同一生成步骤也用于 `self:build`、`self:sign` 和 `self:publish` 的复建校验。
+
+| 签名 | 用途 | 由谁完成 |
+| --- | --- | --- |
+| Mac 应用本地签名（ad hoc） | 让原自用版更新器验证还原后的应用内容 | Windows 构建脚本按本次文件重新生成，Mac 客户端仍执行系统严格校验 |
+| 自用更新清单签名（Ed25519） | 让两端识别可信发布者、版本、提交和增量包摘要 | Windows 上原有的授权签名身份 |
+
+仓库里的 `desktop/scripts/self-mac-seal.json` 是经 Apple 工具核验的固定 1.1.14 模板，`macSealSHA256` 锁定其内容。正常更新保留这两个值。构建器校验主程序和四个辅助程序的标识、代码页和权限，按新版本及文件内容重新生成资源清单、辅助程序引用和签名摘要。它不改变原生指令或权限。模板、文件清单或受保护的修复不匹配时，打包会在上传前停止。
+
+**准备发布提交。** 在同一仓库维护 Windows 和 Mac 的共同改动。修改版本时同步更新 `desktop/package.json`、锁文件、`desktop/main/release-notes.mjs` 和 `desktop/scripts/self-inputs.json` 中的 `previous`（线上自用渠道上一个版本）。与基线一致的共用模块可直接更新，新增共用模块需登记在 `additional` 并纳入源码清单。渠道实现不同的文件需先单独移植和复核。不要提交用户数据、运行日志、安装目录或本机密钥。
+
+**适用范围。** 当前模板适用于自用版原生容器、1.1.13 的受信任基线、Windows 等宽版本字段和 Apple 芯片 Mac。更换 Electron、原生组件、架构、权限、签名布局或改变版本字段宽度时需重新审定相应基线。Mac 原生模板变更需在 Apple 芯片 Mac 上重新验证。公开发行使用独立的 Developer ID 签名和公证流程。
+
+**验证。** 在 `desktop` 下运行 `npm ci` 和 `npm test`。另用 `node scripts/self-build.test.mjs --github` 或传入双端基线包目录，验证当前版本和临时后续版本的签名、文件内容及升级路径。测试不发布。需要对照原生结果时，可在 Apple 芯片 Mac 从仓库根目录运行 `npm --prefix desktop run self:mac -- /Applications/Pico.app ./comparison.json`。命令在临时副本上比较 Apple 签名和跨平台输出，再独立重建并严格验签。比较文件仅供核验，不覆盖固定模板。
 
 ## 公开版构建环境
 
