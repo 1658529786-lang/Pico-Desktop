@@ -1,0 +1,41 @@
+{
+  "origin": "61c2095bec301684df111db7f5bb7e50ca58da28",
+  "selfBase": "1.1.13",
+  "verificationKeySpki": "MCowBQYDK2VwAyEAm73L8s5JeUpYIqcHJfdZQ9GLniVV37wip2kTbWH8pX8=",
+  "public": {
+    "browser-lookup.mjs": "277ee0af8ab06adc656abbf1cdaff49c0550c5386dbd00e7674e5d3b86209ca3",
+    "codex-chats.mjs": "17db5e9db44c118b68be3ea838e0b3bfb608f2e84f5e1b3c095d041f9de3cdfe",
+    "codex-client.mjs": "9d49818734571ba768f1c3ef88819073b84f1cf06f5c60fb5477dfdb38e264e4",
+    "codex-visible.mjs": "9eb1037aeae412bd93e52a33cf1df26e61849a9bd434e7b365a5fc7e14aa98cd",
+    "compatibility.mjs": "f8dd78a4ae8c91f2619a8e8655135b03fee83469b94aead4da3ab7a502f8d97d",
+    "desktop-link.mjs": "d06ef3ddb51ce863d62941bf72da04e358696395c3bc9c49694e78e1f2ba9567",
+    "knowledge-status.mjs": "b3600d3772d18058a2a34d3df2cfa700924293def8540be9bc07c5c28c262333",
+    "lead-continuation.mjs": "ebe7129fdcc468e02bd1b786a7472df7ae6af829fe68ae6700f726280113156a",
+    "qa-run.mjs": "7756835457769828d6f72d5fe577377d0584ba08fcaf8f7bb16273530408c6ed",
+    "tab-recovery.mjs": "fc1ed08638ea0ae8c51792d1fd4c8b8e895cae17b73e0fb68af1f8d4fe6ab6ca"
+  },
+  "self": {
+    "browser-lookup.mjs": "64b301b380ed77444d7c2d2484a101a3b8c4dc8b726dd2f0d507ed9c12b00ec8",
+    "codex-chats.mjs": "80aa3b100f2a974a8ef24ed71095c5742b447b01a481be01f2c6149b4c7e2f84",
+    "codex-client.mjs": "b88583e1f7a43d873c046bc9a39e39e9866dbb1c3aecca16f4c85d1106e9c23f",
+    "codex-visible.mjs": "72eb69b15d8ed3fcc5a5b6c438dd4f8531f9eafeb71c3c58fc852c567bd6fe87",
+    "compatibility.mjs": "b940aaf7eb28a982876cc5520312d4dd253466079db125d5fe45c933ddbe35ee",
+    "desktop-link.mjs": "21e4550fa27b5a3802d7ce06f39c9cdb8a56e50955388aa4c54c94abd5d90588",
+    "knowledge-status.mjs": "b3600d3772d18058a2a34d3df2cfa700924293def8540be9bc07c5c28c262333",
+    "lead-continuation.mjs": "ebe7129fdcc468e02bd1b786a7472df7ae6af829fe68ae6700f726280113156a",
+    "qa-run.mjs": "31df453a7ef00238b7910268063ec1a7378dcbc07ab2e520a01d24013487c6f3",
+    "tab-recovery.mjs": "fc1ed08638ea0ae8c51792d1fd4c8b8e895cae17b73e0fb68af1f8d4fe6ab6ca"
+  },
+  "base": {
+    "browser-lookup.mjs": "c2b377b6057c8101cba3e1d848ccf1f44636c7815525d0a54a8ab5384e4ccae7",
+    "codex-chats.mjs": "f20a021e1f7cc10d253d28f44b034ccfc33977f390274667df361664474ded45",
+    "codex-client.mjs": "917bfc6dfa914133b3030e878fc83cab7aabd8797fc60af50864bf019a998617",
+    "codex-visible.mjs": "6dfea1bdd7b309a2a0bcc0b7af4f6826c50fcdd7d7f3520760811be08676846a",
+    "compatibility.mjs": "4b3562483863d9829384a7e8fab9fd461480225c7fd8bdfa93366d197d92441e",
+    "desktop-link.mjs": "abe359d8e6aadd77a1f7ba5f1dd0de5b2b3a365b8fe888f261537d926c9f9962",
+    "knowledge-status.mjs": "77ab64d2ae231d6c0396d38efa0705ae73f75c9fee295ae9be3422ba1930e643",
+    "lead-continuation.mjs": null,
+    "qa-run.mjs": "59bee49bc88127c7d955a9319f12bdf6c54d93892b3b29080aa2377d0b19109c",
+    "tab-recovery.mjs": null
+  }
+}

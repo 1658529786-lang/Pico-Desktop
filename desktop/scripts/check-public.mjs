@@ -2,14 +2,14 @@
 // distribution inputs. A new project, fixture or test library is never picked up.
 import fs from 'node:fs';
 import {join,relative,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {desktop} from './paths.mjs';
+import {checkFixes,isMain} from './fix-guard.mjs';
 
 // Include only the reviewed offline tests when exporting public source.
 // Never copy a local test workspace, captures or other fixture directories.
-export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs'];
+export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs','scripts/fix-guard.test.mjs'];
 export const publicTestCommand='node scripts/check-public.mjs && node --test '+publicTests.join(' ');
-const scripts=['apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
+const scripts=['fix-guard.mjs','fix-baselines.json','self-release.mjs','self-1.1.13.json','apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',
   'file-pack.mjs','frontend.mjs','installer.nsi','office-runtime.mjs','package.mjs','paths.mjs',
   'compile-update.mjs','replace-installed.mjs','repair-full.mjs','PicoPatch.cs','PicoUpdate.cs','PicoLocks.cs','powershell.mjs','runtime.mjs','sign-project.mjs','sign-update.mjs',
   'signing.mjs','source-snapshot.mjs','start.mjs','unpack.mjs','mac-inputs.json','mac-urls.json','mac_runtime_check.py','fetch-mac.py','package-mac.py','verify-mac.py','smoke-mac.py','release-mac.py','preview-mac.py','preview-mac.command','preview-tools.py','portable-mac.mjs','mac-python.json','mac-manifest.mjs'];
@@ -37,6 +37,7 @@ export const gatewayFiles=['pico.config.example.json',...['axure-review','bridge
   'http','intake','outline','preparation','prototype','publication','results','runner','store','transport'].map(x=>'lib/'+x+'.mjs')];
 files.push(...gatewayFiles.map(f=>'upstream/'+f));
 export function checkedSources(){
+  checkFixes(join(desktop,'main'),'public');
   const out=new Map();
   for(const file of files){
     const path=file.startsWith('upstream/')?join(gatewayRoot,file.slice(9)):join(desktop,file),stat=fs.lstatSync(path);
@@ -47,9 +48,6 @@ export function checkedSources(){
     }
     out.set('desktop/'+file,bytes);
   }
-  for(const name of ['lead-continuation','tab-recovery']){
-    if(!out.has('desktop/main/'+name+'.mjs'))throw Error('Missing required desktop source: '+name);
-  }
   return out;
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))console.log('Checked public inputs:',checkedSources().size);
+if(isMain(import.meta))console.log('Checked public inputs:',checkedSources().size);

@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import sharp from 'sharp';
 import {gatewayFiles,gatewayRoot} from './check-public.mjs';
+import {checkImage} from './fix-guard.mjs';
 import {prepareCodex} from './codex-runtime.mjs';
 import {prepareOffice} from './office-runtime.mjs';
 import {preparePwsh} from './powershell.mjs';
@@ -16,6 +17,8 @@ import {root,desktop,app,image,cache,exe,dist,rt,z7,hash,verify,version,run} fro
 
 const flags=process.argv.slice(2);
 if(!flags.includes('--skip-build'))await import('./build.mjs');
+// An existing build cache may predate the verified source tree.
+checkImage(app,'public');
 if(!existsSync(join(app,'ui/ui.js')))throw Error('请先构建工作台');
 mkdirSync(dist,{recursive:true});
 const runtime=join(cache,'runtime.7z'),sig=join(cache,'runtime-hash.json');

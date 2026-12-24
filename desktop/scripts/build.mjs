@@ -1,4 +1,5 @@
 import {build} from 'esbuild';
+import {checkFixes} from './fix-guard.mjs';
 import {gatewayRoot as gateway,gatewayFiles} from './check-public.mjs';
 import sharp from 'sharp';
 import {deflateRawSync} from 'node:zlib';
@@ -6,6 +7,7 @@ import {tools} from '../main/hardware.mjs';
 import {join,relative,resolve,dirname} from 'node:path';
 import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync,statSync,lstatSync,renameSync,realpathSync,unlinkSync,cpSync} from 'node:fs';
 import {desktop,app,image,exe,root,cache,rt,hash,version,copy,run,verify} from './paths.mjs';
+checkFixes(join(desktop,'main'),'public');
 if(!existsSync(exe)) throw new Error('请先构建桌面运行环境。');
 const icon=join(desktop,'assets','mark.svg');
 const assets=join(app,'assets');
@@ -107,6 +109,7 @@ for(const name of ['prd-reader.mjs','prd-sandbox.mjs','dispatch-page.mjs','web-p
 }
 const main=join(desktop,'main');
 cpSync(main,join(app,'main'),{recursive:true,filter:path=>!standalone.has(relative(main,path))});
+checkFixes(join(app,'main'),'public');
 copy(join(desktop,'shared'),join(app,'shared'));
 writeFileSync(join(app,'shared/local-tools.mjs'),"export * from '../template/work/runtime-paths.mjs';\n");
 copy(join(desktop,'node_modules/smol-toml'),join(app,'node_modules/smol-toml'));

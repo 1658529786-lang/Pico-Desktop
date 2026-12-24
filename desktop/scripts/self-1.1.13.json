@@ -1,0 +1,460 @@
+{
+  "browser-lookup.mjs": [
+    {
+      "at": 14,
+      "delete": 1,
+      "insert": [
+        "export const connectedLookupGuide='本轮 Playwright Extension 已连通。仅在 reuseHint 为真、同键同一授权标签仍有效且范围未变时才直接复核原页。新派单、目标变化或旧引用失效时，仅在同一授权会话按本次 browser_tabs(action=list) 核对一次，按完整协议、主机、端口和应用根路径边界筛选，不凭标题、同域、默认页或旧索引猜选。初次缺页按范围回传，freshTabs 复核不再递归重试。已找到唯一空闲原页时，同次核对真实页面、主体、环境、身份、权限和目标，原详情足够则保留原位。';\n"
+      ]
+    }
+  ],
+  "codex-chats.mjs": [
+    {
+      "at": 16,
+      "delete": 0,
+      "insert": [
+        "import {workerTabGuide} from './tab-recovery.mjs';\n"
+      ]
+    },
+    {
+      "at": 365,
+      "delete": 2,
+      "insert": [
+        "  // A verified PASS can already have an approved successor. Keep the\n",
+        "  // receipt references for the original lead, never create work from text.\n",
+        "  const carried=[],checkedWork=new Set(),checkedKnowledge=new Set(),waited=new Set();\n",
+        "  const continuationRule='遇到不确定的事项先记录并继续其他独立项。不要让用户逐单确认。仅当无法恢复的登录、本人验证或授权等确实阻断所有剩余工作时，才集中提示本人操作。可执行项用尽后在原任务完成报告和知识核对，缺样本、证据、权限、环境、部署或超范围的分列未覆盖及恢复条件。只有本期原文仍有歧义或遗漏时才在报告末尾列需求未明确项，写原文、影响和缺失规则。保留人工复核。';\n",
+        "  const stage=(role,...args)=>measure(role,async()=>{\n",
+        "    const notices=role==='lead'?carried.slice():[];\n",
+        "    if(notices.length){\n",
+        "      args[0]=[...notices.map(n=>n.line),args[0]].join('\\n');\n",
+        "      args[3]={...args[3],leadReceiptKey:JSON.stringify([notices.map(n=>n.digest),args[3]?.leadReceiptKey])};\n",
+        "    }\n",
+        "    const reply=await invoke(role,...args);\n",
+        "    if(notices.length)carried.splice(0,notices.length);\n",
+        "    return reply;\n",
+        "  });\n",
+        "  const invoke=async(role,prompt,key,resume,{closeout=false,chatLabel='',web=false,parkOnly=false,expectedWorker,emit=progress,existingOnly=false,leadReceiptKey}={})=>{\n"
+      ]
+    },
+    {
+      "at": 408,
+      "delete": 1,
+      "insert": [
+        "        prompt=[channel,browserCheck,destination,workerTabGuide,prompt,\n"
+      ]
+    },
+    {
+      "at": 446,
+      "delete": 0,
+      "insert": [
+        "        if(!closeout&&plan.picoStarter!==1)prompt+='\\n'+continuationRule;\n"
+      ]
+    },
+    {
+      "at": 452,
+      "delete": 1,
+      "insert": [
+        "        briefWeb,caseLookup,caseDesign,leadReceiptKey,\n"
+      ]
+    },
+    {
+      "at": 530,
+      "delete": 1,
+      "insert": [
+        "    const chatIds=new Set(),checked=[];\n"
+      ]
+    },
+    {
+      "at": 534,
+      "delete": 1,
+      "insert": [
+        "      chatIds.add(out.chatId);checked.push(out);\n"
+      ]
+    },
+    {
+      "at": 544,
+      "delete": 0,
+      "insert": [
+        "    options.checkpoint?.();signal.throwIfAborted();\n",
+        "    const q=result.dispatchQueue;\n",
+        "    if(lead.row&&!held&&!recoveryNote&&!repair.guarded()&&!options.pausing?.()&&\n",
+        "       plan.picoStarter!==1&&plan.scope?.environment==='qa'&&options.approvedQaOrders===false&&\n",
+        "       result.scope?.environment===plan.scope.environment&&result.scope.subject===plan.scope.subject&&\n",
+        "       !options.observeOnly&&!options.webReadOnly&&!/(首例|首条|第一条|第一例)/u.test(String(plan.title||''))&&\n",
+        "       checked.length===1&&checked[0].status==='PASS'&&q.action==='claim'&&q.next&&\n",
+        "       !used.has(keyOf(q.next))&&carried.length<32){\n",
+        "      // Validate twice: here for deferral, then through the normal full\n",
+        "      // device, deployment, dependency and claim gates on a fresh plan.\n",
+        "      const next=nextDispatch(result,id,q.next);\n",
+        "      const row=result.dispatches.find(d=>same(d,next));\n",
+        "      const ok=row.status==='queued'&&!row.stopped&&!row.canceled&&row.verification==='blackbox'&&\n",
+        "        allowed(lane(row.scenario),options.deviceSelection)&&!needsDesign(result,row,strictDesign)&&\n",
+        "        ![...(q.waiting||[]),...(q.unresolved||[])].some(k=>same(k,next));\n",
+        "      if(ok){\n",
+        "        carried.push({line:verified[0],digest:checked[0].receiptDigest,next,key:items[0].key,chatId:checked[0].chatId});\n",
+        "        lead={row:lead.row,text:'',deferred:true};\n",
+        "        options.onCollected?.();\n",
+        "        progress({role:'lead',step:'自动接续已登记派单',note:'已验证回执，将重新核对原队列、资源和下一轮权限。'});\n",
+        "        return;\n",
+        "      }\n",
+        "    }\n"
+      ]
+    },
+    {
+      "at": 551,
+      "delete": 1,
+      "insert": [
+        "    ].filter(Boolean).join('\\n'),{leadReceiptKey:JSON.stringify(checked.map(d=>d.receiptDigest))});\n"
+      ]
+    },
+    {
+      "at": 635,
+      "delete": 0,
+      "insert": [
+        "    if(carried.length){\n",
+        "      for(const item of carried){\n",
+        "        const matches=current.dispatches?.filter(row=>same(row,item.key))||[],out=matches[0];\n",
+        "        if(matches.length!==1||!out.current||out.stopped||out.canceled||out.chatId!==item.chatId||\n",
+        "          out.status!=='PASS'||!out.receiptPath||out.receiptDigest!==item.digest||\n",
+        "          out.taskId&&out.taskId!==id)throw checkFailure();\n",
+        "      }\n",
+        "      const expected=carried.at(-1).next;\n",
+        "      if(queue?.action==='claim'&&queue.next&&same(expected,queue.next)){\n",
+        "        if(current.scope?.environment!==plan.scope.environment||current.scope?.subject!==plan.scope.subject||\n",
+        "          queue.next.taskId!==id||[...(queue.waiting||[]),...(queue.unresolved||[])].some(k=>same(k,expected)))throw checkFailure();\n",
+        "        const row=current.dispatches.find(d=>same(d,expected));\n",
+        "        if(!row||row.status!=='queued'||row.canceled||row.stopped||row.verification!=='blackbox')throw checkFailure();\n",
+        "      }\n",
+        "    }\n",
+        "    if(carried.length&&(queue?.action!=='claim'||!queue.next||!same(carried.at(-1).next,queue.next))){\n",
+        "      await coordinate('队列已变化。请核对上述原任务回执和最新计划，继续已授权的独立项，无可执行项时核对证据、知识回执和报告。不要重复已完成轮次。');\n",
+        "      continue;\n",
+        "    }\n"
+      ]
+    },
+    {
+      "at": 653,
+      "delete": 1,
+      "insert": [
+        "      const waiting=queue?.action==='wait_resource'&&current.mode==='chat';\n",
+        "      const rows=waiting&&Array.isArray(queue.waiting)?queue.waiting:[];\n",
+        "      const liveWait=waiting&&rows.length>0&&rows.every(row=>\n",
+        "        !row.issue&&row.taskId===id&&dispatchId(row.dispatchId)&&Number.isSafeInteger(row.attempt)&&row.attempt>0&&\n",
+        "        taskId(row.owner?.taskId)&&dispatchId(row.owner.dispatchId)&&Number.isSafeInteger(row.owner.attempt)&&row.owner.attempt>0&&\n",
+        "        current.dispatches?.some(d=>same(d,row)&&d.current&&!d.canceled&&!d.stopped&&!d.chatId&&\n",
+        "          ['queued','waiting_resource'].includes(d.status)));\n",
+        "      const work=(current.workItems||[]).filter(w=>['PREPARE_DISPATCH','DESIGN_CASE','RESOLVE_INTAKE',\n",
+        "        'RESOLVE_OBSERVATION','REPAIR_EVIDENCE','ADD_COVERAGE','REBIND_CASE'].includes(w.code));\n",
+        "      // Review once per set of substantive remaining items. Report timestamps,\n",
+        "      // assistant prose and pending knowledge are not evidence of new work.\n",
+        "      const stamp=JSON.stringify([current.dispatches?.filter(d=>d.current).map(d=>[d.dispatchId,d.attempt,d.status,d.receiptDigest]),\n",
+        "        [...new Set(work.map(w=>[w.code,w.criterionId,w.caseId].join('/')))].sort(),\n",
+        "        rows.map(r=>[r.dispatchId,r.attempt,r.issue])]);\n",
+        "      if(lead.row&&current.mode==='chat'&&queue?.running?.length===0&&\n",
+        "        ['review','empty','done','wait_resource'].includes(queue.action)&&\n",
+        "        (work.length||waiting&&(!liveWait||waited.has(stamp)))&&!checkedWork.has(stamp)){\n",
+        "        checkedWork.add(stamp);\n",
+        "        progress({role:'lead',step:'复核剩余验收项',note:'继续授权内能独立验证的项目，疑问和未覆盖原因留到报告。'});\n",
+        "        await coordinate(['核对原任务 '+id+' 的剩余验收项和真实回执。队列暂空时也要核实尚未登记的明确功能和已恢复的前置条件。',\n",
+        "          waiting?'有资源或前置条件未就绪。保留原单，不释放他人资源，不修改原依赖，继续其他就绪项。':'',\n",
+        "          '能独立执行的按原范围、终端和授权登记派单，交给 Pico 调度。不得重复派发已有结论或条件未变化的同一观察。'+continuationRule,\n",
+        "          options.deviceNote,options.miniNote,closeoutRule,terminal].filter(Boolean).join('\\n'));\n",
+        "        continue;\n",
+        "      }\n",
+        "      if(liveWait){\n",
+        "        options.checkpoint?.();signal.throwIfAborted();\n",
+        "        progress({role:'lead',step:'等待执行资源释放',note:'保留原派单，资源就绪后自动重新核验，未释放或抢占其他任务的资源。'});\n",
+        "        const decision=await call(['worker-dispatch','wait',id,'60000']);\n",
+        "        options.checkpoint?.();signal.throwIfAborted();\n",
+        "        if(decision?.taskId!==id||!['wait_running','wait_resource','claim','review','empty','done'].includes(decision.action))throw checkFailure();\n",
+        "        if(decision.timedOut)waited.add(stamp);\n",
+        "        // Never start directly from a wait result. Re-read the whole plan.\n",
+        "        if(decision.action==='wait_resource'&&!decision.timedOut){\n",
+        "          if(decision.waiting?.some(w=>w.issue)){waited.add(stamp);}\n",
+        "          else throw checkFailure();\n",
+        "        }\n",
+        "        continue;\n",
+        "      }\n",
+        "      if(lead.row&&needsKnowledgeReview(current)&&!checkedKnowledge.has(stamp)){\n",
+        "        checkedKnowledge.add(stamp);\n"
+      ]
+    },
+    {
+      "at": 660,
+      "delete": 1,
+      "insert": [
+        "        lead={text:[lead.text,review.text].filter(Boolean).join('\\n\\n'),row:review.row};\n",
+        "        continue;\n"
+      ]
+    }
+  ],
+  "codex-client.mjs": [
+    {
+      "at": 19,
+      "delete": 1,
+      "insert": [
+        "export async function connectCodex({bin,cwd,env,signal,progress,config,readOnly=false,onTlsFailure,reader,browserAccess=false,queueAccess=false,desktopPage,relayOnly=false,chatRole,preparationSignal,pausing,caseLookup,caseDesign,usageMeter}){\r\n"
+      ]
+    },
+    {
+      "at": 21,
+      "delete": 1,
+      "insert": [
+        "  // A linked worker delegates to the verified desktop relay. Allowing a\r\n",
+        "  // second Playwright client here can attach a different, empty tab group\r\n",
+        "  // under the same session name. Override only this private stdio process.\r\n",
+        "  // The empty transport keeps an absent alias valid without launching it.\r\n",
+        "  const relay=chatRole==='worker'&&browserAccess&&!readOnly&&(relayOnly||desktopPage?.spec?.name==='pico_desktop_tab');\r\n",
+        "  const args=['app-server','--listen','stdio://'];\r\n",
+        "  if(relay)for(const alias of ['playwright-extension','playwright_extension'])\r\n",
+        "    args.push('-c','mcp_servers.'+alias+'={enabled=false,command=\"\"}');\r\n",
+        "  const child=spawn(bin,args,{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});\r\n"
+      ]
+    },
+    {
+      "at": 60,
+      "delete": 1,
+      "insert": [
+        "      pending.set(id,{method,resumeId:method==='thread/resume'?params.threadId:null,resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});\r\n"
+      ]
+    },
+    {
+      "at": 122,
+      "delete": 0,
+      "insert": [
+        "      // Only this exact thread/resume response denotes a competing writer.\r\n",
+        "      // Do not infer ownership from a model reply or expose raw RPC errors.\r\n",
+        "      if(chatRole==='lead'&&req.resumeId&&msg.error.code===-32600&&msg.error.message==='thread '+req.resumeId+' already has an active writer'){\r\n",
+        "        const e=new NeedsInput('Codex 桌面端正在使用原会话，已保留原任务。','dispatch');\r\n",
+        "        e.rpcCode=msg.error.code;e.writerThreadId=req.resumeId;req.reject(e);return;\r\n",
+        "      }\r\n"
+      ]
+    }
+  ],
+  "codex-visible.mjs": [
+    {
+      "at": 6,
+      "delete": 0,
+      "insert": [
+        "import {continueLead} from './lead-continuation.mjs';\r\n"
+      ]
+    },
+    {
+      "at": 196,
+      "delete": 1,
+      "insert": [
+        "    const leadResume=role==='lead'&&!!resume&&input.length===1;\r\n",
+        "    let rpc=await connect(linked||role==='worker'||leadResume?{...options,queueAccess:true,relayOnly:!!linked}:options);\r\n"
+      ]
+    },
+    {
+      "at": 198,
+      "delete": 1,
+      "insert": [
+        "    let early,acquireLead;\r\n"
+      ]
+    },
+    {
+      "at": 216,
+      "delete": 3,
+      "insert": [
+        "        if(!leadResume&&prior.status?.type==='active')throw Object.assign(new NeedsInput('主会话仍在运行，未重复发送。','dispatch'),{leadActive:true});\r\n",
+        "        acquireLead=async()=>{\r\n",
+        "          let loaded;\r\n",
+        "          try{loaded=await call('thread/resume',{...scope,threadId:id,excludeTurns:true});}\r\n",
+        "          catch(e){\r\n",
+        "            if(leadResume&&e?.rpcCode===-32600&&e.writerThreadId===id)return false;\r\n",
+        "            throw e;\r\n",
+        "          }\r\n",
+        "          verifyThread(loaded?.thread,id,cwd,tag,group.sectionId);\r\n",
+        "          if(loaded.thread.status?.type==='active')throw mismatch();\r\n",
+        "          return true;\r\n",
+        "        };\r\n",
+        "        if(!leadResume)await acquireLead();\r\n"
+      ]
+    },
+    {
+      "at": 315,
+      "delete": 1,
+      "insert": [
+        "      const run=clientUserMessageId=>rpc.run({threadId:id,input,...overrides,\r\n",
+        "        ...(clientUserMessageId&&{clientUserMessageId})});\r\n",
+        "      if(leadResume){\r\n",
+        "        const verify=async request=>{\r\n",
+        "          const current=await read(request,id);\r\n",
+        "          verifyThread(current,id,cwd,tag,group.sectionId);\r\n",
+        "          return current;\r\n",
+        "        };\r\n",
+        "        const cleanup=async withdraw=>{\r\n",
+        "          // The main pipe may already be aborted. The cleanup pipe can only\r\n",
+        "          // verify the original binding and withdraw the unconsumed request.\r\n",
+        "          const back=await connect({...options,signal:AbortSignal.timeout(10000),queueAccess:true,progress:()=>{}});\r\n",
+        "          try{await withdraw(back.call);}finally{await back.close();}\r\n",
+        "        };\r\n",
+        "        return await continueLead({call,threadId:id,input,receiptKey:options.leadReceiptKey,\r\n",
+        "          verify,acquire:acquireLead,run,cleanup,signal,progress,checkpoint:options.checkpoint,pausing:options.pausing});\r\n",
+        "      }\r\n",
+        "      const result=await withReceipt(run);\r\n"
+      ]
+    }
+  ],
+  "compatibility.mjs": [
+    {
+      "at": 5,
+      "delete": 0,
+      "insert": [
+        "import {tabScopeMarker} from './tab-recovery.mjs';\n"
+      ]
+    },
+    {
+      "at": 26,
+      "delete": 0,
+      "insert": [
+        "  // A confirmed visibility boundary cannot be repaired by starting more\n",
+        "  // extension sessions. Keep this receipt for review and run independent work.\n",
+        "  if(['operations-web','patient-h5'].includes(row.scenario)&&typeof row.summary==='string'&&\n",
+        "     (row.summary===tabScopeMarker||row.summary?.startsWith(tabScopeMarker+' ')))return;\n"
+      ]
+    }
+  ],
+  "desktop-link.mjs": [
+    {
+      "at": 3,
+      "delete": 0,
+      "insert": [
+        "import {tabGuide,tabProof,tabDecision,tabDiagnostic,tabScopeNote} from './tab-recovery.mjs';\n"
+      ]
+    },
+    {
+      "at": 372,
+      "delete": 0,
+      "insert": [
+        "    ...(!check&&request.lookupKey?[tabGuide(request,'playwright')]:[]),\n"
+      ]
+    },
+    {
+      "at": 379,
+      "delete": 1,
+      "insert": [
+        "      request.action==='observe'?(request.freshTabs?'仅按本轮复核范围执行，不再重试。':pageRecovery)+\n"
+      ]
+    },
+    {
+      "at": 420,
+      "delete": 1,
+      "insert": [
+        "function toolFacts(row,id,prompt,scope){\n"
+      ]
+    },
+    {
+      "at": 448,
+      "delete": 0,
+      "insert": [
+        "  if(facts.valid&&scope?.lookupKey)facts.tab=tabProof(events,'playwright',scope);\n"
+      ]
+    },
+    {
+      "at": 450,
+      "delete": 2,
+      "insert": [
+        "async function pageTools({turn,id,prompt,threadId,call,signal,request}){\n",
+        "  const original=toolFacts(turn,id,prompt,request);\n"
+      ]
+    },
+    {
+      "at": 461,
+      "delete": 1,
+      "insert": [
+        "    return toolFacts(latest,id,prompt,request);\n"
+      ]
+    },
+    {
+      "at": 562,
+      "delete": 1,
+      "insert": [
+        "      const facts=await pageTools({turn,id,prompt,threadId,call,signal,request});\n"
+      ]
+    },
+    {
+      "at": 638,
+      "delete": 0,
+      "insert": [
+        "      const decision=tabDecision(request,data,facts?.tab);\n",
+        "      if(decision==='unverified'||request.freshTabs&&data.status==='observed'&&\n",
+        "          (!observation.trim()||data.actionAt<exchangeStart||data.actionAt>Date.now())){\n",
+        "        log('complete','BLOCKED');\n",
+        "        return {status:'blocked',observation:'只读复核缺少同一目标的有效观察，已保留现场，不重复操作。'};\n",
+        "      }\n"
+      ]
+    },
+    {
+      "at": 657,
+      "delete": 1,
+      "insert": [
+        "      return {status:data.status,observation:tabDiagnostic(data.status,observation),\n",
+        "        ...(decision&&{tabScope:decision}),...(layout&&{layout})};\n"
+      ]
+    },
+    {
+      "at": 883,
+      "delete": 1,
+      "insert": [
+        "  let loginAttempted=false,firstPage=true,busy=false,tabRechecked=false;\n"
+      ]
+    },
+    {
+      "at": 952,
+      "delete": 1,
+      "insert": [
+        "          read=(lookup.action??request.action)==='observe';\n"
+      ]
+    },
+    {
+      "at": 964,
+      "delete": 1,
+      "insert": [
+        "      if(result.tabScope==='recheck'&&!tabRechecked){\n",
+        "        // One passive lookup in this exact worker, never replay navigation.\n",
+        "        // An old route or stale handle would select the same incomplete view.\n",
+        "        tabRechecked=true;\n",
+        "        session.finish('blocked');\n",
+        "        await check();\n",
+        "        if(pausing?.())return paused();\n",
+        "        progress?.({step:'复核原窗口标签',note:'连接正常，按登记范围只读定位原页，不重连、不登录。'});\n",
+        "        result=await exchange({...locate(false),action:'observe',freshTabs:true});\n",
+        "      }else if(result.status==='offline'){\n"
+      ]
+    },
+    {
+      "at": 988,
+      "delete": 0,
+      "insert": [
+        "      }\n",
+        "      if(result.status==='blocked'&&['recheck','unavailable'].includes(result.tabScope)){\n",
+        "        tabRechecked=true;\n",
+        "        result={status:'blocked',tabScope:'unavailable',observation:tabScopeNote};\n"
+      ]
+    }
+  ],
+  "knowledge-status.mjs": [
+    {
+      "at": 36,
+      "delete": 1,
+      "insert": [
+        "    ['empty','done','review'].includes(plan.dispatchQueue?.action)&&!plan.dispatchQueue.running?.length&&\n"
+      ]
+    }
+  ],
+  "qa-run.mjs": [
+    {
+      "at": 760,
+      "delete": 0,
+      "insert": [
+        "    if(report?.written&&status.state==='waiting'&&['review','empty','done'].includes(result.dispatchQueue?.action)&&\n",
+        "       !result.dispatchQueue.running?.length&&result.testingComplete!==true&&result.knowledge?.code==='PENDING')\n",
+        "      status.step='本轮报告已生成，未覆盖项待补证';\n"
+      ]
+    }
+  ]
+}

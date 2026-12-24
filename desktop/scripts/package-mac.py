@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import tarfile
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -310,6 +311,9 @@ def main():
     info=json.loads((a.image/'resources/app/package.json').read_text('utf-8'))
     require(info['name']=='pico-qa-desktop' and re.fullmatch(r'\d+\.\d+\.\d+',info['version']) and info['main']=='main/index.mjs','Unknown desktop build')
     require(not a.out.exists(),'Refusing to overwrite an existing package')
+    # Check the actual Windows image used by add_pico, not just this checkout.
+    subprocess.run(['node', str(ROOT/'scripts/fix-guard.mjs'), 'public',
+                    str(a.image/'resources/app')], check=True)
     work=a.out.with_suffix('.building')
     with zipfile.ZipFile(work,'x',allowZip64=True) as z:
         pkg=Bundle(z)
