@@ -36,11 +36,11 @@ def package(folder):
         add(z,'本机生成预览.command',(ROOT/'preview-mac.command').read_text(encoding='utf8').encode(),0o755)
         add(z,'hashes.json',json.dumps(hashes,indent=2).encode())
         add(z,'使用说明.txt',(
-            'Pico 1.1.7 · Mac 本机开发预览\n\n'
+            'Pico 1.1.14 · Mac 本机开发预览\n\n'
             '仅使用你信任的内部构建。保留与本文件夹并列的 Pico 原始 ZIP，无需解压应用包。\n'
             '安装了 Xcode 命令行工具和 Python 3.9 以上版本后，双击「本机生成预览.command」。\n'
             '程序会选择匹配的芯片版本、核对文件、在本机进行开发签名和运行环境检查。\n'
-            '生成位置为 ~/Applications/Pico-预览-1.1.7/Pico.app，不会覆盖原有应用。\n'
+            '生成位置为 ~/Applications/Pico-预览-1.1.14/Pico.app，不会覆盖原有应用。\n'
             '本工具不会修改系统安全策略、下载依赖或上传文件。如系统拦截，请使用团队正式签名和公证的构建。\n'
             '本机预览不用于对外分发。正式发布只能由有权限的发布人员在 Mac 上完成。\n'
         ).encode())

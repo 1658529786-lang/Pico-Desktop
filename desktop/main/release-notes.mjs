@@ -1,6 +1,11 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.1.14',[
+    '修复派单结束后主会话和后继任务未自动接续的问题。资源暂时占用时保留待办，恢复后重新核对。',
+    '完成可执行项后继续汇总报告和知识回执，保留受阻项和恢复条件。',
+    '优先复用已授权浏览器会话和原标签，减少重复连接。定位失败时只读复核，不重复提交页面操作。'
+  ]],
   ['1.1.7',[
     '新增上游接单。配置后随 Pico 启动，可接收提测、回传缺陷、按原单复测并通知最终验收结果。',
     '复用有效的设备检查结果和已定位的浏览器页面，减少开测前的重复等待。任务详情新增分阶段耗时。',

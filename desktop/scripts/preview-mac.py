@@ -10,7 +10,7 @@ from pathlib import Path
 
 TOOLS=Path(__file__).resolve().parent
 MINIMUM=(13,5)
-NAME='Pico-1.1.7-macOS-{}-unsigned.zip'
+NAME='Pico-1.1.14-macOS-{}-unsigned.zip'
 
 def native_arch():
     # uname alone would report Intel when Python runs under Rosetta.
@@ -30,7 +30,7 @@ def select(folder,arch,archive=None):
     raise SystemExit('找不到匹配的压缩包。请保留原文件名和 ZIP 格式，放在工具文件夹内或与文件夹并列。\n'+name)
 
 def destination(parent):
-    out=parent/'Pico-预览-1.1.7'
+    out=parent/'Pico-预览-1.1.14'
     if out.exists() or out.is_symlink():
         raise SystemExit('该目录已经存在，为保护原有版本，未覆盖任何文件。\n'+str(out))
     return out/'Pico.app'

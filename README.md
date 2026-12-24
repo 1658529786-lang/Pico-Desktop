@@ -4,7 +4,13 @@ Pico 是一款 Windows 桌面测试工作台。提交 PRD，确认测试设备�
 
 [下载 Windows x64 版](https://github.com/1658529786-lang/Pico-Desktop/releases/latest) · [使用指南](https://github.com/1658529786-lang/Pico-Desktop/blob/main/desktop/Pico-使用指南.md) · [从源码构建](https://github.com/1658529786-lang/Pico-Desktop/blob/main/desktop/BUILD.md)
 
-## 1.1.7 更新
+## 自用版 1.1.14 构建与发布
+
+1.1.14 包含任务自动接续、资源等待、报告收尾和浏览器原标签恢复修复。维护者可在已配置原签名身份的 Windows 发布机上，从最新 main 生成 Windows x64 与 Mac arm64 两端增量更新。详见[自用版构建与发布](https://github.com/1658529786-lang/Pico-Desktop/blob/main/desktop/BUILD.md)。
+
+源码版本与已发布安装包分别维护。自用版客户端以 [pico-internal](https://github.com/1658529786-lang/Pico-Desktop/releases/tag/pico-internal) 的签名清单为准。
+
+## 公开版 1.1.7 更新
 
 - 配置后，Pico 可随桌面端启动接单服务，接收需求与技术文档，回传缺陷并跟进复测。[上游接口清单与示例](desktop/Pico上游接口对接文档.md)
 - 准备阶段复用有效的检查结果和匹配的浏览器页面。任务详情展示各阶段耗时，灵动岛和最近任务按需求归组。

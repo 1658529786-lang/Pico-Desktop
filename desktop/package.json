@@ -3,7 +3,7 @@
   "productName": "Pico",
   "description": "测试工作台与 Pico HUD",
   "private": true,
-  "version": "1.1.7",
+  "version": "1.1.14",
   "type": "module",
   "main": "main/index.mjs",
   "engines": {
@@ -12,8 +12,13 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
-    "test": "node scripts/check-public.mjs && node --test scripts/continuation.test.mjs scripts/tab-recovery.test.mjs scripts/native-pickup.test.mjs scripts/fix-guard.test.mjs",
+    "test": "node scripts/check-public.mjs && node --test scripts/continuation.test.mjs scripts/tab-recovery.test.mjs scripts/native-pickup.test.mjs scripts/fix-guard.test.mjs scripts/self-build.test.mjs",
     "check:updates": "node scripts/self-release.mjs check --github",
+    "self:build": "node scripts/self-build.mjs build",
+    "self:sign": "node scripts/self-build.mjs sign",
+    "self:publish": "node scripts/self-build.mjs publish",
+    "self:release": "node scripts/self-build.mjs release",
+    "self:mac": "node scripts/self-mac.mjs",
     "package": "node scripts/package.mjs",
     "runtime": "node scripts/runtime.mjs"
   },
