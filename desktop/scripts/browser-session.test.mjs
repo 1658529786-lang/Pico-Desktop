@@ -34,6 +34,12 @@ test('the same original-window rule covers desktop pickup and login recovery',()
   for(const term of ['原用户配置','原窗口','普通后台标签','不重放','另开独立','不切换账号'])assert.ok(sameBrowserRule.includes(term));
   assert.match(extensionCheck,/playwright-extension/);assert.match(extensionSteps,/核对实际结果/);
 });
+test('an occupied editor is preserved and only a navigation-safe case can use another tab',()=>{
+  for(const phrase of ['沿用刚列出的标签','保留现场','本单允许导航且无未决操作','同一应用空闲标签','切换后核实身份、权限和目标'])
+    assert.ok(extensionSteps.includes(phrase));
+  assert.ok(extensionSteps.indexOf('同一应用空闲标签')<extensionSteps.indexOf('均不可用才在原窗口新开'));
+  assert.ok(mergeRules('').includes(extensionSteps));
+});
 test('Windows, macOS and the packaged extension select only the existing route',()=>{
   for(const server of [config,
     {command:'C:\\Program Files\\nodejs\\node.exe',args:['C:\\Pico\\node_modules\\@playwright\\mcp\\cli.js',...options]},
