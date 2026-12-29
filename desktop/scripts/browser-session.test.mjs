@@ -1,3 +1,4 @@
+import {modalBlocker} from './prepare-playwright-connector.mjs';
 // Filesystem fixtures only. Do not contact an extension or read user's config.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -215,3 +216,45 @@ for(const variant of ['duplicate','crash','isolated','closed','changed','replace
     assert.equal(state.selected,state.onSelect?1:0);
   });
 }
+
+const mask='<div class="ant-drawer-mask">';
+test('only active, resumed Pico extension pointer actions track obstructions',()=>{
+  for(const flag of ['--extension','--background','--resume-session','--session-name'])
+    assert.equal(modalBlocker(options.filter(a=>a!==flag),'click',{}),undefined);
+  for(const opts of [{force:true},{trial:true}])assert.equal(modalBlocker(options,'click',opts),undefined);
+  assert.equal(modalBlocker(options,'move',{}),undefined);
+  assert.equal(modalBlocker(options.map(a=>a===session?'unrelated':a),'click',{}),undefined);
+  assert.equal(modalBlocker(null,'hover',{}),undefined);
+});
+test('same pre-input modal must persist for three retries and the full time floor',()=>{
+  for(const description of [mask,'<div class="ant-modal-wrap">','<div class="el-dialog__wrapper">','<div class="v-modal">']){
+    for(const action of ['click','hover']){
+      const check=modalBlocker(options,action,{});
+      assert.equal(check(description,0,0),false);
+      assert.equal(check(description,1,800),false);
+      assert.equal(check(description,2,1799),false);
+      assert.equal(check(description,3,1800),true);
+    }
+  }
+});
+test('loading, nonconsecutive hits, time regressions and changed masks preserve waiting',()=>{
+  for(const other of ['<div>','<div class="ant-modal-wrap">','loading '+mask,mask+' aria-busy','progressbar '+mask,undefined]){
+    const check=modalBlocker(options,'click',{});
+    assert.equal(check(mask,0,0),false);
+    assert.equal(check(mask,1,2100),false);
+    assert.equal(check(other,2,2250),false);
+    assert.equal(check(mask,3,2400),false);
+    assert.equal(check(mask,5,4500),false);
+    assert.equal(check(mask,6,7100),false);
+    assert.equal(check(mask,7,3000),false);
+    assert.equal(check(mask,8,5200),false);
+    assert.equal(check(mask,9,5300),true);
+  }
+});
+test('after any input the early exit is closed for the rest of that action',()=>{
+  const check=modalBlocker(options,'click',{});
+  assert.equal(check(mask,0,100),false);
+  assert.equal(check(mask,1,200),false);
+  assert.equal(check('',-1,0),false);
+  for(let i=2;i<12;i++)assert.equal(check(mask,i,i*1500),false);
+});

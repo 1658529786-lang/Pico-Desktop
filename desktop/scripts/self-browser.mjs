@@ -25,7 +25,7 @@ export function selfBrowserModule(name,publicBytes,original){
 }
 export const connectorFile='extension/node_modules/playwright-core/lib/coreBundle.js';
 export const isReviewedConnector=data=>Buffer.isBuffer(data)&&
-  sha(data)==='b0e05274a75d9ddd6639050ce6382cb01b6029fd68f83f09509d5b793db4b5e8';
+  sha(data)==='8d30b2c03cd24f37dff42e18e6ee0c38935c8cb41cf421faf33c2108aff28c43';
 export function selfConnector(original){
   must(sha(original)==='7a80a1c33b10a72f91c10eea77682912bb72ddabe38405a6669ae59dda423339','Review changed Playwright connector before packaging');
   const result=Buffer.from(protectContext(prepareConnector(original.toString('utf8'))));

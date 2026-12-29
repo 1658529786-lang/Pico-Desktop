@@ -120,8 +120,58 @@ export function prepareStability(input){
   return input.slice(0,i)+method.replaceAll('\n','\\n')+input.slice(j);
 }
 
+// Track only *pre-input* hit tests for one Playwright pointer operation.
+// A slow loading spinner retains the normal action timeout. Stop on a
+// persistent modal obstruction and let the caller inspect the original page.
+// Never dispatch an input, remove a mask, set force, or repeat a click here.
+export function modalBlocker(args,action,options){
+  if(!Array.isArray(args)||!['click','hover'].includes(action)||options.force||options.trial||
+     !['--extension','--background','--resume-session','--session-name'].every(a=>args.includes(a))||
+     !/^Pico-[0-9a-f]{16}$/i.test(args[args.indexOf('--session-name')+1]||''))return;
+  let previous='',first,prior=-1,repeats=0,started=false;
+  return (description,attempt,now)=>{
+    if(started)return false;
+    if(attempt===-1){started=true;previous='';return false;}
+    if(typeof description!=='string'||!/(\b(?:modal|drawer|dialog|popup)[-_ ]{1,2}(?:mask|wrap(?:per)?|backdrop|overlay)\b|\bv-modal\b)/i.test(description)||
+       /loading|progressbar|spin-spinning|aria-busy/i.test(description)){
+      previous='';return false;
+    }
+    if(description!==previous||attempt!==prior+1||now<first){
+      previous=description;first=now;repeats=0;
+    }
+    prior=attempt;
+    return ++repeats>=3&&now-first>=1800;
+  };
+}
+export function prepareObstruction(input){
+  const i=once(input,'      async _retryPointerAction(progress2, action, options, frameVisible) {');
+  const j=input.indexOf('      async hover(',i);
+  const method=input.slice(i,j);
+  if(j<=i||createHash('sha256').update(method).digest('hex')!=='4c0fdfaa218a2f523c8d1b068861b740adb6df7b7b231bf48ae3635ca6c3a853')
+    throw Error('Unexpected or already patched Playwright pointer routine');
+  const factory=modalBlocker.toString().replaceAll('\r\n','\n');
+  let edited=method.replace('        return await this._retryAction(progress2, action.name,',()=>
+    '        const picoGate = ('+factory+')(typeof process === "object" ? process.argv : null, action.name, options);\n'+
+    '        return await this._retryAction(progress2, action.name,');
+  edited=edited.replace('this._performPointerAction(progress3, action, forceScrollOptions, options, frameVisible);',
+    'this._performPointerAction(progress3, action, forceScrollOptions, options, frameVisible, picoGate, retry2);');
+  edited=edited.replace('async _performPointerAction(progress2, action, forceScrollOptions, options, frameVisible) {',
+    'async _performPointerAction(progress2, action, forceScrollOptions, options, frameVisible, picoGate, picoAttempt) {');
+  const check=field=>'if ('+(field==='error'?'':'frameCheckResult.hitTargetDescription && ')+'picoGate?.('+field+', picoAttempt, Date.now()))\n'+
+    '              throw new NonRecoverableDOMError("PICO_PAGE_COVERED: 同一弹窗连续遮挡目标。先检查当前可见弹层和操作结果，恢复原页后再继续。勿穿透遮罩或重复提交。");';
+  edited=edited.replace('          if (frameCheckResult === "error:notconnected" || "hitTargetDescription" in frameCheckResult)',
+    '          '+check('frameCheckResult.hitTargetDescription')+'\n          if (frameCheckResult === "error:notconnected" || "hitTargetDescription" in frameCheckResult)');
+  edited=edited.replace('            return { hitTargetDescription: error };',
+    '            '+check('error')+'\n            return { hitTargetDescription: error };');
+  edited=edited.replace('          await action.perform(progress3, point);',
+    '          picoGate?.("", -1, 0);\n          await action.perform(progress3, point);');
+  if(!edited.includes('picoGate, retry2')||!edited.includes('picoGate, picoAttempt')||
+     !edited.includes('picoGate?.("", -1, 0)')||edited.split('PICO_PAGE_COVERED').length!==3)throw Error('Incomplete Playwright pointer patch');
+  return input.slice(0,i)+edited+input.slice(j);
+}
+
 export function prepareConnector(input){
-  const updated=prepareStability(input);
+  const updated=prepareObstruction(prepareStability(input));
   const declaration='async function resolveCLIConfigForMCP(cliOptions, env) {';
   const configStart=once(updated,declaration);
   const marker='  result2 = withExtensionURL(result2);';
