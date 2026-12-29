@@ -132,7 +132,14 @@ export function modalBlocker(args,action,options){
   return (description,attempt,now)=>{
     if(started)return false;
     if(attempt===-1){started=true;previous='';return false;}
-    if(typeof description!=='string'||!/(\b(?:modal|drawer|dialog|popup)[-_ ]{1,2}(?:mask|wrap(?:per)?|backdrop|overlay)\b|\bv-modal\b)/i.test(description)||
+    // Open, dismissible dialogs can use a portal with no mask class. Playwright
+    // may truncate the final class. Keep all three markers on the same element.
+    const layer=typeof description==='string'&&description.includes('data-dismissable-layer')&&
+      description.match(/<[a-z][^<>]*/gi)?.some(tag=>
+        /\srole="(?:alert)?dialog"(?=\s|$)/.test(tag)&&/\sdata-state="open"(?=\s|$)/.test(tag)&&
+        /\sdata-dismissable-layer(?:=""|="true")?(?=\s|$)/.test(tag)&&
+        !/\saria-hidden="true"|\saria-modal="false"/.test(tag));
+    if(typeof description!=='string'||(!layer&&!/(\b(?:modal|drawer|dialog|popup)[-_ ]{1,2}(?:mask|wrap(?:per)?|backdrop|overlay)\b|\bv-modal\b)/i.test(description))||
        /loading|progressbar|spin-spinning|aria-busy/i.test(description)){
       previous='';return false;
     }
