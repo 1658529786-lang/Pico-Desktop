@@ -229,7 +229,7 @@ async function boundTarget(cwd,key,state){
 }
 // Both the native extension and Desktop relay get the same pinned address.
 // A hint locates the resource only. It never grants page access before claim.
-export async function workerWebDirectory(cwd,key,scope,observeOnly=false,recordQueued){
+export async function workerWebDirectory(cwd,key,scope,observeOnly=false,recordQueued,direct=false){
   try{
     if(!validKey(key))throw closed();
     const state=await safeJSON(join(attemptPath(cwd,key),'state.json'));
@@ -239,6 +239,7 @@ export async function workerWebDirectory(cwd,key,scope,observeOnly=false,recordQ
     if(!state.chatId&&!state.activeRun&&!state.result&&['queued','waiting_resource'].includes(state.state))
       recordQueued?.(state.packetDigest);
     if(observeOnly)return '本轮登记入口（仅核对原页，禁止跳转）'+JSON.stringify(target);
+    if(direct)return '本轮登记入口（领单后使用）'+JSON.stringify(target)+'。优先原窗口内来源和应用路径匹配的业务标签。确实缺页时才在原窗口打开登记入口。';
     return '本轮登记入口（仅定位，领单后使用）'+JSON.stringify(target)+'。先查原窗口内来源和应用路径均匹配的页面。缺页时用 navigate 直达 entry，goal 只写目的。使用普通浏览器扩展时同样按 entry 直接访问。';
   }catch{
     return '接单后按本轮上下文包中唯一的 browser 资源复核项目地址目录。缺失或冲突时交主会话核对登记范围，不能猜地址或误报浏览器离线。';

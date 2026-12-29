@@ -188,7 +188,8 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
     }
     signal.throwIfAborted();
     const desktopKey=role==='worker'&&options.desktopKey;
-    const linked=desktopKey&&await hasDesktopLink(options);
+    const direct=Boolean(desktopKey&&options.directExtension&&options.browserAccess&&!readOnly);
+    const linked=desktopKey&&!direct&&await hasDesktopLink(options);
     const leadResume=role==='lead'&&!!resume&&input.length===1;
     let rpc=await connect(linked||role==='worker'||leadResume?{...options,queueAccess:true,relayOnly:!!linked}:options);
     const {call}=rpc;
@@ -310,7 +311,7 @@ export function visibleRequirement({config,title,checkThread,connect=connectCode
             runExistingPage({run,input:initial,page,warm,signal,inspect,threadId:id,checkpoint:options.checkpoint}):run(initial));
         };
         return await desktopDispatch({call:(...args)=>rpc.call(...args),threadId:id,input,signal,progress,
-          linked,startTiming:options.startTiming,mark:options.mark,pausing:options.pausing,
+          linked,direct,startTiming:options.startTiming,mark:options.mark,pausing:options.pausing,
           recoverReceipt:()=>recoverReceipt(options,desktopKey,id),
           checkpoint:options.checkpoint,inspect,startWorker,parkOnly:options.parkOnly,
           onQueued:()=>options.onWatch?.({...binding,desktop:true})});

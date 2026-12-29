@@ -1,3 +1,4 @@
+import {sameBrowserRule,extensionCheck,extensionSteps,registeredExtension} from './browser-session.mjs';
 // Each visible chat is a separate top-level, persisted Codex session. Dispatch
 // identity comes from the actual runtime. Never supply a synthetic chat ID.
 import {join,relative} from 'node:path';
@@ -200,7 +201,7 @@ function workerPrompt(key,terminal,observeOnly=false){
     'Pico · 独立执行聊天 · '+key.dispatchId+' 第 '+key.attempt+' 轮',
     '你仅负责以下已由主聊天登记的一张派单。先读当前项目 AGENTS.md 与 TESTING.md 的本阶段细则，按项目约定接单、核对指令和角色、唯一 Skill、资源、环境和范围，再实际验证并提交本轮结果。',
     JSON.stringify(key),
-    '仅在当前真实会话领取，禁止设置或替换 CODEX_THREAD_ID。使用下一行完整的 PowerShell 命令一次领取。不要改路径、另构造 JSON、加脚本块、执行 --help 或要求用户操作。Pico 会把本单三个标识送入项目原 worker-dispatch claim -，仍由项目校验会话、角色和资源。只显示状态和指令，禁止输出领取凭证。',
+    '仅在当前真实会话领取，禁止设置或替换 CODEX_THREAD_ID。使用下一行完整的本机命令一次领取。不要改路径、另构造 JSON、加脚本块、执行 --help 或要求用户操作。Pico 会把本单三个标识送入项目原 worker-dispatch claim -，仍由项目校验会话、角色和资源。只显示状态和指令，禁止输出领取凭证。',
     terminal+' worker-dispatch claim '+claimArgument(key),
     '领取入口报错或未返回有效状态，未取得本单时停下并单行返回 PICO_CLAIM_REQUIRED，不归为浏览器离线。等待资源按实际情况报告。仅在 state=running 且 claimed=true 时才已领取。其他状态不得操作业务页、重领或借用其他会话的凭证。已领取时按本端核对知识、唯一 Skill 及当前授权。能并行的本地只读知识检索、读取原文和回执核对尽量并入同一次工具调用。满足前置直接执行。领取结果的 instructions 是本轮经过项目校验的原文，先读 role、skill、scenario 与 skillAndWorkflow（唯一 Skill 和学习流程），projectRules 为项目规则，已读章节复用，未读的本阶段适用细则先补读。未分段时读 fullText。完整读到这几项时直接复用，不再从磁盘逐个重读。如被工具截断，按返回的角色及原包 ruleRefs 一次补读缺段。不要在首次业务动作前查回执源码或重复读完整规则。',
     '先在领取回执中阅读项目绑定的唯一 Skill 与固定版本流程，按授权直接调用本机 pico 工具或以下入口。需要团队知识时使用项目入口提供的环境。不要要求用户复制指令、手填命令或手动转交。只有本人登录、授权或业务信息缺失时才请求协助。',terminal,
@@ -411,14 +412,19 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
     try{
       const desktopKey=role==='worker'&&web?key:undefined;
       const browserAccess=!!desktopKey||!!options.deviceSelection?.includes('web')&&!closeout&&plan.picoStarter===1;
+      const directExtension=!!desktopKey&&!options.readOnly&&!parkOnly&&!expectedWorker&&!resume&&
+        await registeredExtension(config.workspace,options.env?.CODEX_HOME);
       if(desktopKey){
-        const destination=await workerWebDirectory(config.workspace,desktopKey,plan.scope,options.observeOnly,digest=>{queuedDigest=digest;});
+        const destination=await workerWebDirectory(config.workspace,desktopKey,plan.scope,options.observeOnly,digest=>{queuedDigest=digest;},directExtension);
         const channel=options.observeOnly?'只用 Codex 桌面端已授权的普通浏览器扩展在原窗口后台只读，不得切换页面、使用系统输入、另起窗口或用脚本替代。':desktopBrowserRule;
         const folder='outputs/tasks/'+key.taskId+'/';
-        prompt=[channel,browserCheck,destination,workerTabGuide,prompt,
-          '本轮先查桌面浏览器通道，再接单。先批量核对 AGENTS.md、TESTING.md、'+folder+'dispatches/'+key.dispatchId+'/attempt-'+key.attempt+'/context-packet.json 与本轮部署记录。按真实会话领单，按项目核对唯一 Skill、角色、环境和资源并检索业务知识，读命中原文。领取前将 context-packet.json、部署摘要和本阶段规则放进同一次只读调用。先返回角色、资源、检查项、授权和部署短行，再按标题读取本阶段规则；预留足够输出，避免尾部截断。引用同一文件的内容直接复用，避免重复打开。领取前不读其他 Skill。一次检索业务知识，读取适用原文。同一次页面请求检查本单目标并留证，仅归类用例才核实独立来源。展示用例按已登记要求直接判定，来源缺失仅影响归类，记入 risks，不把它写成待确认或重复观察同一现场。只在领单且前置符合后操作页面。',
-          options.observeOnly?'本单仅看当前页，保留打开的原页和弹层，禁止导航、登录、点击、滚动、刷新、换样和更改内容。仅用 pico_desktop_tab 的一次 observe 同时核实站点、授权身份、本单目标字段和实际位置，目标不符、用户正在编辑或不唯一时停止。':
-            '保留已有登录。站点和原窗口匹配时，窗内选中不等于占用，须结合窗口是否在后台、用户编辑和资源核实。可复用时直接看同笔详情。用一个业务目标合并定位、权限核对和字段观察。当前页仅看原页用 observe，派单允许进入菜单时用 navigate 在同一请求内核对身份、进入指定目标并带回字段。不得用空目标试探，身份、权限、入口不符时保留并报告。遇到暂停只提交已有结果，未领单则不领取。'
+        const initial=directExtension?[sameBrowserRule,extensionCheck]:[channel,browserCheck];
+        const steps=directExtension?(options.observeOnly?
+          '本单仅核对已打开的原页和已授权的可见内容。禁止切换页面、导航、刷新、登录、点击、滚动、换样或修改内容。':extensionSteps):undefined;
+        prompt=[...initial,destination,workerTabGuide,prompt,
+          '本轮先查已选浏览器通道，再接单。先批量核对 AGENTS.md、TESTING.md、'+folder+'dispatches/'+key.dispatchId+'/attempt-'+key.attempt+'/context-packet.json 与本轮部署记录。按真实会话领单，按项目核对唯一 Skill、角色、环境和资源并检索业务知识，读命中原文。领取前将 context-packet.json、部署摘要和本阶段规则放进同一次只读调用。先返回角色、资源、检查项、授权和部署短行，再按标题读取本阶段规则；预留足够输出，避免尾部截断。引用同一文件的内容直接复用，避免重复打开。领取前不读其他 Skill。一次检索业务知识，读取适用原文。同一次页面请求检查本单目标并留证，仅归类用例才核实独立来源。展示用例按已登记要求直接判定，来源缺失仅影响归类，记入 risks，不把它写成待确认或重复观察同一现场。只在领单且前置符合后操作页面。',
+          steps??(options.observeOnly?'本单仅看当前页，保留打开的原页和弹层，禁止导航、登录、点击、滚动、刷新、换样和更改内容。仅用 pico_desktop_tab 的一次 observe 同时核实站点、授权身份、本单目标字段和实际位置，目标不符、用户正在编辑或不唯一时停止。':
+            '保留已有登录。站点和原窗口匹配时，窗内选中不等于占用，须结合窗口是否在后台、用户编辑和资源核实。可复用时直接看同笔详情。用一个业务目标合并定位、权限核对和字段观察。当前页仅看原页用 observe，派单允许进入菜单时用 navigate 在同一请求内核对身份、进入指定目标并带回字段。不得用空目标试探，身份、权限、入口不符时保留并报告。遇到暂停只提交已有结果，未领单则不领取。')
         ].join('\n');
       }else if(role==='lead'&&!closeout&&plan.picoStarter!==1&&(!options.deviceSelection||options.deviceSelection.includes('web'))){
         prompt+='\n'+await leadWebDirectory(config.workspace,plan.scope);
@@ -450,7 +456,7 @@ export async function runProjectChats({id,options,plan,codex,call,prompt,termina
       if(role==='lead'&&!closeout&&plan.picoStarter!==1)prompt+='\n'+continuationRule;
       const text=await codex({...options,...(role==='worker'?{checkpoint:workerCheckpoint}:{}),
         ...(existingOnly&&{approvedQaOrders:false,deviceNote:options.readOnlyDeviceNote||''}),
-        progress:bind,prompt,resume,chatRole:role,chatLabel,browserAccess,desktopKey,workerKey:key,parkOnly,expectedWorker,
+        progress:bind,prompt,resume,chatRole:role,chatLabel,browserAccess,desktopKey,directExtension,workerKey:key,parkOnly,expectedWorker,
         briefWeb,caseLookup,caseDesign,leadReceiptKey,
         routine:plan.scope?.environment!=='product'&&(options.resuming||!!resume||role==='worker'||
           role==='lead'&&plan.scope?.environment==='qa'&&plan.picoStarter!==1&&options.approvedQaOrders===false&&

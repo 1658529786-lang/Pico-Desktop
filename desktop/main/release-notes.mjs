@@ -1,6 +1,11 @@
 // Public copy only. Empty releases use the short maintenance message.
 // Keep earlier versions here for offline access after an upgrade.
 const history=new Map([
+  ['1.1.15',[
+    '新任务、复测和中断续测优先使用已登录的原浏览器窗口和配置。缺页时在原窗口打开普通标签。',
+    '已登记的 Playwright 扩展可直接接单，减少重复连接等待。断线后先核对现场，再继续未完成的操作。',
+    '自用版内置连接器优化了后台标签点击和悬停时的等待，保留元素稳定性检查。'
+  ]],
   ['1.1.14',[
     '修复派单结束后主会话和后继任务未自动接续的问题。资源暂时占用时保留待办，恢复后重新核对。',
     '完成可执行项后继续汇总报告和知识回执，保留受阻项和恢复条件。',
