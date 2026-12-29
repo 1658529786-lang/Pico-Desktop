@@ -7,9 +7,10 @@ import {checkFixes,isMain} from './fix-guard.mjs';
 
 // Include only the reviewed offline tests when exporting public source.
 // Never copy a local test workspace, captures or other fixture directories.
-export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs','scripts/fix-guard.test.mjs','scripts/self-build.test.mjs'];
+export const publicTests=['scripts/continuation.test.mjs','scripts/tab-recovery.test.mjs','scripts/native-pickup.test.mjs','scripts/fix-guard.test.mjs','scripts/self-build.test.mjs','scripts/browser-session.test.mjs','scripts/browser-stability.test.mjs'];
 export const publicTestCommand='node scripts/check-public.mjs && node --test '+publicTests.join(' ');
-const scripts=['fix-guard.mjs','fix-baselines.json','self-release.mjs','self-1.1.13.json',
+const scripts=['browser-context.mjs','prepare-playwright-connector.mjs','self-browser.mjs','self-browser.json','install-browser-rules.mjs',
+  'fix-guard.mjs','fix-baselines.json','self-release.mjs','self-1.1.13.json',
   'self-inputs.json','self-base-1.1.13.json','self-mac-seal.json','self-source.mjs','self-windows.mjs',
   'self-mac.mjs','self-mac-adhoc.mjs','self-pair.mjs','self-build.mjs','self-publish.mjs',
   'apply-delta.mjs','build-patch.mjs','build.mjs','check-public.mjs','codex-runtime.mjs',

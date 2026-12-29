@@ -1,0 +1,80 @@
+{
+  "main/desktop-web.mjs": {
+    "from": "b96fef3d94e73b325fb447424194099c75db70afd4bd1a6d200cbaccf74ce8ff",
+    "public": "eff74a66fa3d7854c77df12f262dcc469411e1505b30af4bb16c8582f369c50b",
+    "to": "e1a4a4ea5e2beb124bc13390df95cfecb285e81d738683fa7418412bca04242f",
+    "updates": [
+      {
+        "at": 1,
+        "delete": 0,
+        "insert": [
+          "import {sameBrowserRule} from './browser-session.mjs';\n"
+        ]
+      },
+      {
+        "at": 7,
+        "delete": 1,
+        "insert": [
+          "export const desktopBrowserRule=sameBrowserRule+'Web 与 H5 测试只使用 Playwright Extension（playwright-extension）已授权的 Chrome 或 Edge。先确认扩展可用再领取派单。领单后按原业务入口使用同一窗口的空闲后台标签和站内页签，核对来源、应用路径、主体、环境、身份、权限和占用。缺页仅在确认同一窗口且不影响用户时打开登记入口。不得启动独立、内置、访客、无痕或临时浏览器，不得用系统输入、剪贴板、命令或脚本代替。通道不可用则保留本轮派单，继续独立项，不据此判定网站掉线或业务失败。';\n"
+        ]
+      },
+      {
+        "at": 61,
+        "delete": 1,
+        "insert": [
+          "  startWorker,parkOnly=false,onQueued,recoverReceipt,linked=false,direct=false,startTiming,mark,pausing}){\n"
+        ]
+      },
+      {
+        "at": 79,
+        "delete": 1,
+        "insert": [
+          "  const quick=(linked||direct)&&!!startWorker&&!parkOnly;\n"
+        ]
+      },
+      {
+        "at": 199,
+        "delete": 2,
+        "insert": [
+          "      // A bound relay or registered extension can accept the same worker earlier.\n"
+        ]
+      },
+      {
+        "at": 202,
+        "delete": 1,
+        "insert": [
+          "      // Always verify queue withdrawal, turn identity and ownership before starting.\n",
+          "      await sleep(firstPickup?(direct?40:400):1600,undefined,{signal});\n"
+        ]
+      }
+    ]
+  },
+  "main/web-login.mjs": {
+    "from": "d9d9f4ce9ac34cccc0a587b283ae127023416337b71fab7366b4efa0a951d012",
+    "public": "547ec449a588d1f161f736039b87dc3711161bc876513ef0e72a1512301dbe99",
+    "to": "0cf3ef7831bbde9f75beba55c2afcad505161112d29417ebcd82160f57379986",
+    "updates": [
+      {
+        "at": 1,
+        "delete": 0,
+        "insert": [
+          "import {sameBrowserRule} from './browser-session.mjs';\r\n"
+        ]
+      },
+      {
+        "at": 120,
+        "delete": 1,
+        "insert": [
+          "export const windowGuidance=sameBrowserRule+\r\n"
+        ]
+      },
+      {
+        "at": 124,
+        "delete": 1,
+        "insert": [
+          "  '扩展清单缺页时仅在已有权限内只读核对可见桌面窗口。新标签过期不能代表原页过期。确无可用页时在同一已授权窗口和用户配置内打开普通后台标签。'+\r\n"
+        ]
+      }
+    ]
+  }
+}

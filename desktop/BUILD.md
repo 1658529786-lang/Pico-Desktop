@@ -2,7 +2,22 @@
 
 以下步骤面向维护桌面程序的开发者。安装和使用请参阅 [Pico 使用指南](Pico-使用指南.md)。
 
-## 自用版 1.1.14 双端增量更新
+## 浏览器测试与原窗口
+
+Pico 的 Web 派单默认沿用本机已登录的浏览器、用户配置和原窗口。工作会话先定位原业务页。确实缺页时，才在同一窗口打开普通后台标签。断线后先检查页面现场。换电脑时，各台机器沿用各自的登录和扩展授权。
+
+对已经登记的 `playwright-extension`，Pico 检查浏览器、用户配置、后台模式、命名会话和恢复参数。配置一致时新派单可直接使用该扩展。若登记缺失、冲突、被停用或使用其他连接方式，保留已有桌面接单流程。已被领取的任务留给原会话。自用版的内置连接器优化了后台稳定性检查，仅在 Pico 命名的扩展恢复会话未指定等待值且未使用配置文件时缩短默认等待。外部安装的扩展客户端由本机管理，构建不会改写它。
+
+Pico 内置上述规则。若还希望独立的 Codex 会话采用相同约定，可在对应电脑的仓库根目录运行以下命令。第一条仅检查，第二条合并到 `CODEX_HOME` 下的 `AGENTS.md`，未设置该变量时使用当前用户的 `.codex` 目录。安装脚本仅需 Node.js 24，保留其他指令，不读取或迁移浏览器凭据。
+
+```sh
+node desktop/scripts/install-browser-rules.mjs --check
+node desktop/scripts/install-browser-rules.mjs --install
+```
+
+运行 `npm --prefix desktop test` 验证浏览器选择、接单竞争和后台元素稳定性。使用两端已签名的基线包时，还可运行 `node desktop/scripts/browser-stability.test.mjs <基线目录>` 验证内置连接器。实际升级需发布并安装对应渠道的更新。
+
+## 自用版 1.1.15 双端增量更新
 
 常规更新只需 Windows 发布机。在已配置发布身份的 Windows x64 电脑上，使用 Git、Node.js 24、npm 和已通过 GitHub CLI 登录的原发布账号。在仓库根目录运行以下命令。最后一条命令会向自用渠道发布，只有获得发布授权并通过验收后才能执行。
 
@@ -39,7 +54,7 @@ if ($LASTEXITCODE -ne 0) { throw "Check the release log before retrying" }
 
 ### 更新正确性和恢复
 
-签名清单绑定仓库、`refs/heads/main`、实际提交和两端包摘要。更新器按操作系统选择包。1.1.14 增加从 1.1.13 的升级路径，保留基线支持的旧版本。旧客户端逐块复核原文件和新增内容，重建后再切换应用。Mac 自用版使用原有的本地签名策略，不能用于对外分发。
+签名清单绑定仓库、`refs/heads/main`、实际提交和两端包摘要。更新器按操作系统选择包。1.1.15 增加从 1.1.14 的升级路径，保留基线支持的旧版本。旧客户端逐块复核原文件和新增内容，重建后再切换应用。Mac 自用版使用原有的本地签名策略，不能用于对外分发。
 
 发布前会校验旧清单及已发布的两个包，检查复用的每一个块。若已有同名但摘要不同的文件，停止并保留现场。新包读回正确后才将旧清单保留为带版本号的文件，再启用新清单。切换失败会尝试恢复旧清单。若 GitHub 已接受操作后连接中断，用同一份签名目录重试 `self:publish`，流程会核对资产后再决定是否继续。切换并非原子操作，期间客户端可能暂时查不到新清单。若 API 已成功而客户端入口尚未同步，只重试只读核验。
 
@@ -103,7 +118,7 @@ node scripts/check-public.mjs
 node scripts/portable-mac.mjs "$IMAGE" "$ASSETS/portable.rt"
 python3 scripts/fetch-mac.py "$ASSETS"
 python3 scripts/fetch-mac.py "$ASSETS" --offline
-name="Pico-1.1.14-macOS-arm64-unsigned.zip"
+name="Pico-1.1.15-macOS-arm64-unsigned.zip"
 python3 scripts/package-mac.py --image "$IMAGE" --assets "$ASSETS" --arch arm64 --out "$name"
 python3 scripts/verify-mac.py "$name" --arch arm64
 ```

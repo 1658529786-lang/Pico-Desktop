@@ -1,10 +1,11 @@
+import {sameBrowserRule} from './browser-session.mjs';
 import {join,relative} from 'node:path';
 import {lstat,readFile,realpath} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {lookupGuide} from './browser-lookup.mjs';
 import {NeedsInput} from './codex-run.mjs';
 
-export const desktopBrowserRule='运营 Web 只用 Codex 桌面端已授权的普通浏览器扩展。先在桌面会话核对可用的 Chrome 或 Edge 页面通道，确认有可用的已授权浏览器后才领取派单。领单后复用同一浏览器窗口内与登记入口来源、应用路径均匹配的原标签和站内页签。没有可用原页时，在该窗口按本需求名称建立标签组，使用后台空闲标签直达本单登记地址。不要使用书签、收藏夹、历史记录或地址栏联想，不得切到其他主体或环境。不打开无痕、访客、临时配置、独立浏览器、内置浏览器或另一窗口。不用系统输入，不复制登录态。禁止用命令、脚本或整单验证入口另起浏览器。页面通道不可用时保留本轮待接单，说明连接状态，不据此判定网站登录失效或测试失败。专用窗口相关的历史回执只作记录。';
+export const desktopBrowserRule=sameBrowserRule+'运营 Web 只用 Codex 桌面端已授权的普通浏览器扩展。先在桌面会话核对可用的 Chrome 或 Edge 页面通道，确认有可用的已授权浏览器后才领取派单。领单后复用同一浏览器窗口内与登记入口来源、应用路径均匹配的原标签和站内页签。没有可用原页时，仅在该窗口的原用户配置中打开普通后台标签，直达本单登记地址。不要使用书签、收藏夹、历史记录或地址栏联想，不得切到其他主体或环境。不打开无痕、访客、临时配置、独立浏览器、内置浏览器或另一窗口。不用系统输入，不复制登录态。禁止用命令、脚本或整单验证入口另起浏览器。页面通道不可用时保留本轮待接单，说明连接状态，不据此判定网站登录失效或测试失败。专用窗口相关的历史回执只作记录。';
 const offline=()=>new NeedsInput('执行会话未连接到普通浏览器，保留原派单，先继续独立项。','desktopOffline');
 const claimRequired=()=>new NeedsInput('项目未确认本轮领取，Pico 已保留原派单及入口诊断。尚未开始操作业务页面。','dispatch');
 const waiting=()=>new NeedsInput('正在等待原执行会话和派单队列同步。Pico 保留本轮归属，自动核对回执，不重复领取或执行。','desktop');
@@ -58,7 +59,7 @@ export async function readDesktopDispatch(cwd,key,{activity=false,owner,recordCl
 // refusal, then transfer ownership only if the server atomically withdrew
 // this exact pending submission. Never execute text supplied by the queue.
 export async function desktopDispatch({call,threadId,input,inspect,progress,checkpoint,signal,sleep=delay,
-  startWorker,parkOnly=false,onQueued,recoverReceipt,linked=false,startTiming,mark,pausing}){
+  startWorker,parkOnly=false,onQueued,recoverReceipt,linked=false,direct=false,startTiming,mark,pausing}){
   const beforeStart=()=>{if(pausing?.())throw new NeedsInput('已暂停派单，未启动新会话。','dispatch');};
   const pending=async()=>{
     const list=await call('thread/queue/list',{threadId});
@@ -76,7 +77,7 @@ export async function desktopDispatch({call,threadId,input,inspect,progress,chec
   };
   const lastTurn=()=>desktopTurn(call,threadId);
   let phase=await state(),submission,priorTurn,claimed=false,empty=0,checking=false,missing=0;
-  const quick=linked&&!!startWorker&&!parkOnly;
+  const quick=(linked||direct)&&!!startWorker&&!parkOnly;
   let pickup=phase==='queued'?startTiming?.('browserPickup'):undefined;
   const stopPickup=()=>{pickup?.();pickup=undefined;};
   const noteClaim=()=>{stopPickup();mark?.('firstWebClaim');};
@@ -196,10 +197,10 @@ export async function desktopDispatch({call,threadId,input,inspect,progress,chec
           }
         }else missing=0;
       }
-      // Only a bound relay can accept the same worker earlier. The queue
-      // withdrawal, turn identity, ownership and resume fences above still apply.
+      // A bound relay or registered extension can accept the same worker earlier.
       const firstPickup=quick&&submission&&phase==='queued'&&empty<5;
-      await sleep(firstPickup?400:1600,undefined,{signal});
+      // Always verify queue withdrawal, turn identity and ownership before starting.
+      await sleep(firstPickup?(direct?40:400):1600,undefined,{signal});
     }
   }finally{
     stopPickup();

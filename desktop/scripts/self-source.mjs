@@ -1,3 +1,4 @@
+import {selfBrowserModule,selfConnector,connectorFile} from './self-browser.mjs';
 // Build only from the signed, pinned program tree. No installed profiles or
 // developer application folders are used as a source of new release files.
 import {join} from 'node:path';
@@ -50,7 +51,7 @@ export function whole(archive,key){
 // A change in public source must not silently disappear in an internal
 // package. Identical shared modules can move together. Divergent modules
 // require an explicit channel port. Never mirror arbitrary local folders.
-function commonChanges(archives,project){
+function commonChanges(archives,project,identical){
   const changes=new Map();
   const known=settings.files,additional=new Set(settings.additional);
   const safe=n=>/^(main|shared|upstream(?:\/lib)?)\/[a-z][a-z0-9-]*\.(mjs|cjs)$/.test(n);
@@ -65,6 +66,10 @@ function commonChanges(archives,project){
     const module=name.startsWith('main/')?name.slice(5):'';
     if(names.includes(module)){
       must(sha(body)===baseline.public[module],'Unreviewed fix: '+module);
+      continue;
+    }
+    if(name==='main/desktop-web.mjs'||name==='main/web-login.mjs'){
+      changes.set(name,selfBrowserModule(name,body,identical(name)));
       continue;
     }
     must(safe(name)&&platforms.every(id=>{
@@ -82,7 +87,8 @@ export function application(archives){
   const lock=JSON.parse(project.get('desktop/package-lock.json'));
   must(pkg.version===version&&version===lock.version&&lock.packages[''].version===version,
     'package.json and package-lock.json must agree');
-  const changes=commonChanges(archives,project);
+  const changes=commonChanges(archives,project,identical);
+  changes.set(connectorFile,selfConnector(identical(connectorFile)));
   for(const [name,body] of renderOverlay(archives))changes.set('main/'+name,body);
   function identical(name){
     const a=whole(archives[WIN],root(WIN)+name);

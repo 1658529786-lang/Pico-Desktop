@@ -1,3 +1,4 @@
+import {connectorFile,isReviewedConnector} from './self-browser.mjs';
 // Portable builds take only the reviewed Pico self-v1 template and source.
 // The optional Mac comparison uses Apple's codesign on disposable copies.
 import {execFileSync,spawnSync} from 'node:child_process';
@@ -62,6 +63,7 @@ function restoreTemplate(archive,record){
 export function checkMacInputs(changes){
   const allowed=new Set([...Object.keys(settings.files),...settings.additional,'package.json']);
   for(const [file,data] of changes){
+    if(file===connectorFile&&isReviewedConnector(data))continue;
     must(allowed.has(file)&&Buffer.isBuffer(data)&&(file==='package.json'||
       /^(?:main|shared|upstream(?:\/lib)?)\/[a-z][a-z0-9-]*\.(?:mjs|cjs)$/.test(file)),
       'Unreviewed Mac resource: '+file);

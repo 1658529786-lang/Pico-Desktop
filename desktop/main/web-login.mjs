@@ -1,3 +1,4 @@
+import {sameBrowserRule} from './browser-session.mjs';
 import {constants,createPublicKey,publicEncrypt,randomUUID} from 'node:crypto';
 import {join,relative} from 'node:path';
 import {lstat,readFile,realpath,unlink,open} from 'node:fs/promises';
@@ -117,13 +118,13 @@ export async function interfaceLogin({root,taskId,target,publicKey,fingerprint})
     throw Error('旧版预发密文格式与登录协议不符，请在本机重新填写账号和密码。');
   return {username:login.username,cipher};
 }
-export const windowGuidance=
+export const windowGuidance=sameBrowserRule+
   '网页操作集中在同一已授权窗口。先核对站点、身份、环境和资源占用，优先接回匹配的已授权原窗口、原标签和站内页签。'+
   '主会话只核对登记目录和派单资源，页面定位交给领单的执行会话。已核准的浏览器不为每个步骤重扫，先用当前会话的原标签引用，必要时只筛一次该浏览器的标签。每次操作前仍须核对页面与身份。'+
   '通过已授权的页面级工具在空闲标签后台操作与截图，不抢焦点、不切前台、不切换用户当前标签、不操作系统鼠标、键盘和剪贴板。'+
-  '扩展清单缺页时仅在已有权限内只读核对可见桌面窗口。新标签过期不能代表原页过期。确无可用页时在同一已授权窗口按任务创建标签组，使用空闲后台标签。'+
+  '扩展清单缺页时仅在已有权限内只读核对可见桌面窗口。新标签过期不能代表原页过期。确无可用页时在同一已授权窗口和用户配置内打开普通后台标签。'+
   '工具不能在后台操作、用户正在输入或页面有未提交的内容时保留原页并说明恢复条件，不自行改用桌面代点，先做其他独立项。禁止复制登录态或读取用户资料目录。'+
-  '换任务、切系统、接单和续跑都沿用该窗口。只使用 Codex 桌面端已授权的普通浏览器扩展。禁止另开独立、临时、访客或无痕浏览器，不启动浏览器脚本。无法连接时保留原任务和页面，说明浏览器连接状态，不推断账号失效。'+
+  '换任务、切系统、接单和续跑都沿用该窗口。使用 Pico 已选择的原普通浏览器扩展，已登记且可用时默认使用 playwright-extension。禁止另开独立、临时、访客或无痕浏览器，不启动浏览器脚本。无法连接时保留原任务和页面，说明浏览器连接状态，不推断账号失效。'+
   '保留用户页面、未提交内容及待验证页。只收起或关闭本轮创建且已确认无待办的临时页，保持用户当前窗口不变。';
 export function loginGuidance(scope){
   const subject=webLabel(scope?.subject);
