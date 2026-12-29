@@ -243,6 +243,24 @@ test('same pre-input modal must persist for three retries and the full time floo
     }
   }
 });
+test('open dialog portals stop only after stable pre-input interference',()=>{
+  const portal='<div role="dialog" data-state="open" data-dismissable-layer="" class="panel…';
+  const hit='<div class="content"> from '+portal+' subtree';
+  for(const action of ['click','hover']){
+    const track=modalBlocker(options,action,{});
+    assert.equal(track(hit,0,0),false);
+    assert.equal(track(hit,1,900),false);
+    assert.equal(track(hit,2,1800),true);
+  }
+  for(const other of [portal.replace('open','closed'),portal.replace('dialog','listbox'),
+    portal.replace('layer=""','layer="false"'),portal.replace('data-state','data-other'),
+    portal.replace('class','aria-hidden="true" class'),portal.replace('class','aria-modal="false" class'),
+    portal.replace('class','aria-busy="true" class'),portal.replace('class','class="loading" title'),
+    '<div role="dialog"> from <div data-state="open" data-dismissable-layer=""> subtree']){
+    const check=modalBlocker(options,'click',{});
+    for(let n=0;n<4;n++)assert.equal(check(other,n,n*1100),false);
+  }
+});
 test('loading, nonconsecutive hits, time regressions and changed masks preserve waiting',()=>{
   for(const other of ['<div>','<div class="ant-modal-wrap">','loading '+mask,mask+' aria-busy','progressbar '+mask,undefined]){
     const check=modalBlocker(options,'click',{});
