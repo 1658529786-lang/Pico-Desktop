@@ -10,10 +10,24 @@
   ],
   "codex-chats.mjs": [
     {
+      "at": 1,
+      "delete": 0,
+      "insert": [
+        "import {sameBrowserRule,extensionCheck,extensionSteps,registeredExtension} from './browser-session.mjs';\n"
+      ]
+    },
+    {
       "at": 16,
       "delete": 0,
       "insert": [
         "import {workerTabGuide} from './tab-recovery.mjs';\n"
+      ]
+    },
+    {
+      "at": 202,
+      "delete": 1,
+      "insert": [
+        "    '仅在当前真实会话领取，禁止设置或替换 CODEX_THREAD_ID。使用下一行完整的本机命令一次领取。不要改路径、另构造 JSON、加脚本块、执行 --help 或要求用户操作。Pico 会把本单三个标识送入项目原 worker-dispatch claim -，仍由项目校验会话、角色和资源。只显示状态和指令，禁止输出领取凭证。',\n"
       ]
     },
     {
@@ -38,10 +52,36 @@
       ]
     },
     {
+      "at": 404,
+      "delete": 0,
+      "insert": [
+        "      const directExtension=!!desktopKey&&!options.readOnly&&!parkOnly&&!expectedWorker&&!resume&&\n",
+        "        await registeredExtension(config.workspace,options.env?.CODEX_HOME);\n"
+      ]
+    },
+    {
+      "at": 405,
+      "delete": 1,
+      "insert": [
+        "        const destination=await workerWebDirectory(config.workspace,desktopKey,plan.scope,options.observeOnly,digest=>{queuedDigest=digest;},directExtension);\n"
+      ]
+    },
+    {
       "at": 408,
       "delete": 1,
       "insert": [
-        "        prompt=[channel,browserCheck,destination,workerTabGuide,prompt,\n"
+        "        const initial=directExtension?[sameBrowserRule,extensionCheck]:[channel,browserCheck];\n",
+        "        const steps=directExtension?(options.observeOnly?\n",
+        "          '本单仅核对已打开的原页和已授权的可见内容。禁止切换页面、导航、刷新、登录、点击、滚动、换样或修改内容。':extensionSteps):undefined;\n",
+        "        prompt=[...initial,destination,workerTabGuide,prompt,\n"
+      ]
+    },
+    {
+      "at": 410,
+      "delete": 2,
+      "insert": [
+        "          steps??(options.observeOnly?'本单仅看当前页，保留打开的原页和弹层，禁止导航、登录、点击、滚动、刷新、换样和更改内容。仅用 pico_desktop_tab 的一次 observe 同时核实站点、授权身份、本单目标字段和实际位置，目标不符、用户正在编辑或不唯一时停止。':\n",
+        "            '保留已有登录。站点和原窗口匹配时，窗内选中不等于占用，须结合窗口是否在后台、用户编辑和资源核实。可复用时直接看同笔详情。用一个业务目标合并定位、权限核对和字段观察。当前页仅看原页用 observe，派单允许进入菜单时用 navigate 在同一请求内核对身份、进入指定目标并带回字段。不得用空目标试探，身份、权限、入口不符时保留并报告。遇到暂停只提交已有结果，未领单则不领取。')\n"
       ]
     },
     {
@@ -52,9 +92,10 @@
       ]
     },
     {
-      "at": 452,
-      "delete": 1,
+      "at": 451,
+      "delete": 2,
       "insert": [
+        "        progress:bind,prompt,resume,chatRole:role,chatLabel,browserAccess,desktopKey,directExtension,workerKey:key,parkOnly,expectedWorker,\n",
         "        briefWeb,caseLookup,caseDesign,leadReceiptKey,\n"
       ]
     },
@@ -241,6 +282,14 @@
       ]
     },
     {
+      "at": 193,
+      "delete": 1,
+      "insert": [
+        "    const direct=Boolean(desktopKey&&options.directExtension&&options.browserAccess&&!readOnly);\r\n",
+        "    const [linked,overrides]=await Promise.all([desktopKey&&!direct&&hasDesktopLink(options),\r\n"
+      ]
+    },
+    {
       "at": 196,
       "delete": 1,
       "insert": [
@@ -272,6 +321,13 @@
         "          return true;\r\n",
         "        };\r\n",
         "        if(!leadResume)await acquireLead();\r\n"
+      ]
+    },
+    {
+      "at": 306,
+      "delete": 1,
+      "insert": [
+        "          linked,direct,startTiming:options.startTiming,mark:options.mark,pausing:options.pausing,\r\n"
       ]
     },
     {
@@ -324,6 +380,20 @@
       "delete": 0,
       "insert": [
         "import {tabGuide,tabProof,tabDecision,tabDiagnostic,tabScopeNote} from './tab-recovery.mjs';\n"
+      ]
+    },
+    {
+      "at": 268,
+      "delete": 1,
+      "insert": [
+        "export async function workerWebDirectory(cwd,key,scope,observeOnly=false,recordQueued,direct=false){\n"
+      ]
+    },
+    {
+      "at": 278,
+      "delete": 0,
+      "insert": [
+        "    if(direct)return '本轮登记入口（领单后使用）'+JSON.stringify(target)+'。优先原窗口内来源和应用路径匹配的业务标签。确实缺页时才在原窗口打开登记入口。';\n"
       ]
     },
     {

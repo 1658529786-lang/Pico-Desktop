@@ -187,7 +187,7 @@
     "upstream/lib/transport.mjs": "45994f1e1c7fd0419e39f6ae6e568b9529fdd1c0ce0b972d403d9ec2d26e45b5",
     "upstream/pico.config.example.json": "6f60e5d27a283585692383f1e62bb56c706e6e16fe8a9293b37e58b8c16aeaa9"
   },
-  "additional": [],
-  "previous": "1.1.13",
+  "additional": ["main/browser-session.mjs", "main/browser-policy.mjs"],
+  "previous": "1.1.14",
   "macSealSHA256": "bba777109fa9525ddcee166a0b38c3503957950639c696c4d0e2b092f9049584"
 }
