@@ -33,6 +33,11 @@ test('the same original-window rule covers desktop pickup and login recovery',()
   for(const channel of [desktopBrowserRule,windowGuidance])assert.ok(channel.includes(sameBrowserRule));
   for(const term of ['原用户配置','原窗口','普通后台标签','不重放','另开独立','不切换账号'])assert.ok(sameBrowserRule.includes(term));
   assert.match(extensionCheck,/playwright-extension/);assert.match(extensionSteps,/核对实际结果/);
+  const rules=mergeRules('');
+  for(const phrase of ['当前快照的控件引用','按目标行或弹窗区分','页面变化后重新定位','异步加载只等目标状态','两次快照相同就查目标区域']){
+    assert.ok(extensionSteps.includes(phrase));
+    assert.ok(rules.includes(phrase));
+  }
 });
 test('an occupied editor is preserved and only a navigation-safe case can use another tab',()=>{
   for(const phrase of ['沿用刚列出的标签','保留现场','本单允许导航且无未决操作','同一应用空闲标签','切换后核实身份、权限和目标'])
